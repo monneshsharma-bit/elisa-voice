@@ -1,0 +1,228 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "katex/dist/katex.min.css";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, kbd, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Custom slim scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}
+
+/* Markdown prose & syntax highlighting styling */
+.elisa-prose {
+  font-size: 0.96875rem;
+  line-height: 1.7;
+  color: inherit;
+}
+
+.elisa-prose > *:first-child {
+  margin-top: 0;
+}
+
+.elisa-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.elisa-prose h1,
+.elisa-prose h2,
+.elisa-prose h3,
+.elisa-prose h4 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.4em;
+  margin-bottom: 0.55em;
+  line-height: 1.3;
+}
+
+.elisa-prose h1 { font-size: 1.4rem; }
+.elisa-prose h2 { font-size: 1.2rem; }
+.elisa-prose h3 { font-size: 1.05rem; }
+
+.elisa-prose p {
+  margin-top: 0.75em;
+  margin-bottom: 0.75em;
+}
+
+.elisa-prose ul,
+.elisa-prose ol {
+  margin-top: 0.65em;
+  margin-bottom: 0.65em;
+  padding-left: 1.45em;
+}
+
+.elisa-prose ul { list-style-type: disc; }
+.elisa-prose ol { list-style-type: decimal; }
+
+.elisa-prose li {
+  margin-top: 0.25em;
+  margin-bottom: 0.25em;
+}
+
+.elisa-prose blockquote {
+  margin: 1em 0;
+  padding: 0.65rem 1rem;
+  border-radius: 0.625rem;
+  background: rgba(56, 189, 248, 0.06);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+.elisa-prose hr {
+  margin: 1.5em 0;
+  border: 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.elisa-prose a {
+  color: #0284c7;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dark .elisa-prose a {
+  color: #38bdf8;
+}
+
+.elisa-prose :not(pre) > code {
+  font-size: 0.86em;
+  padding: 0.15em 0.4em;
+  border-radius: 0.375rem;
+  background: rgba(148, 163, 184, 0.14);
+  font-weight: 500;
+}
+
+.elisa-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.elisa-prose th,
+.elisa-prose td {
+  padding: 0.55rem 0.75rem;
+  text-align: left;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.elisa-prose th {
+  font-family: var(--font-display);
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+/* Highlight.js balanced light/dark tokens */
+.hljs {
+  color: #1e293b;
+  background: transparent;
+}
+
+.dark .hljs {
+  color: #e2e8f0;
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: #64748b;
+  font-style: italic;
+}
+
+.dark .hljs-comment,
+.dark .hljs-quote {
+  color: #94a3b8;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #0284c7;
+  font-weight: 500;
+}
+
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-subst {
+  color: #38bdf8;
+}
+
+.hljs-string,
+.hljs-doctag,
+.hljs-template-variable {
+  color: #0d9488;
+}
+
+.dark .hljs-string,
+.dark .hljs-doctag,
+.dark .hljs-template-variable {
+  color: #5eead4;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-attr {
+  color: #b45309;
+}
+
+.dark .hljs-number,
+.dark .hljs-literal,
+.dark .hljs-variable,
+.dark .hljs-attr {
+  color: #facc15;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-function .hljs-title {
+  color: #1d4ed8;
+}
+
+.dark .hljs-title,
+.dark .hljs-section,
+.dark .hljs-function .hljs-title {
+  color: #7dd3fc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

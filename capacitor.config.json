@@ -1,0 +1,17 @@
+{
+  "appId": "com.elisavoice.app",
+  "appName": "ELISA-VOICE",
+  "webDir": "dist",
+  "server": {
+    "url": "https://ais-pre-bv6os7lbuby3pfjjbnr5rg-452689178807.asia-northeast1.run.app",
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "backgroundColor": "#0B1120",
+      "showSpinner": false
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ELISA-VOICE",
+  "description": "ELISA-VOICE — One Platform. Unlimited Intelligence. Commercial-grade multi-model AI assistant workspace.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
