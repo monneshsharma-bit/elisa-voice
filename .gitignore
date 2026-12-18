@@ -6,4 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
+env.txt
+env key.txt
 .data/
+dist-server/
+release/
+desktop/node_modules/
+*.jks
+*.keystore
+android/keystore.properties
+apk-build-log.txt

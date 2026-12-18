@@ -116,6 +116,18 @@ const CodeBlock: React.FC<{
   );
 };
 
+function isSafeLinkHref(href?: string): boolean {
+  if (!href) return false;
+  const trimmed = href.trim();
+  if (trimmed.startsWith('#') || trimmed.startsWith('/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
   return (
     <div className="elisa-prose break-words">
@@ -129,11 +141,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
               <table>{children}</table>
             </div>
           ),
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
+          a: ({ href, children }) =>
+            isSafeLinkHref(href) ? (
+              <a href={href} target="_blank" rel="noopener noreferrer">
+                {children}
+              </a>
+            ) : (
+              <span>{children}</span>
+            ),
         }}
       >
         {content}

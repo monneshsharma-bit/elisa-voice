@@ -25,6 +25,8 @@ interface ChatMessageListProps {
   onContinue: () => void;
   onEditPrompt: (messageId: string, newContent: string) => void;
   onFeedback: (messageId: string, feedback: 'up' | 'down' | null) => void;
+  speechOutputEnabled?: boolean;
+  speechSpeed?: number;
 }
 
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
@@ -34,6 +36,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onContinue,
   onEditPrompt,
   onFeedback,
+  speechOutputEnabled = true,
+  speechSpeed = 0.97,
 }) => {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -73,6 +77,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     window.speechSynthesis.cancel();
     const cleanText = text.replace(/```[\s\S]*?```/g, 'Code block omitted.').replace(/[#*_`>$]/g, '');
     const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.rate = speechSpeed;
     utterance.onend = () => setSpeakingId(null);
     utterance.onerror = () => setSpeakingId(null);
     setSpeakingId(id);
@@ -328,7 +333,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       </button>
                     )}
 
-                    {msg.content && typeof window !== 'undefined' && 'speechSynthesis' in window && (
+                    {speechOutputEnabled &&
+                      msg.content &&
+                      typeof window !== 'undefined' &&
+                      'speechSynthesis' in window && (
                       <button
                         type="button"
                         onClick={() => handleSpeak(msg.id, msg.content)}

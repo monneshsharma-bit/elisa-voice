@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ELISA-VOICE</string>
+    <string name="title_activity_main">ELISA-VOICE</string>
+    <string name="package_name">com.elisavoice.app</string>
+    <string name="custom_url_scheme">com.elisavoice.app</string>
+</resources>

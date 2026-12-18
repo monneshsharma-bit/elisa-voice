@@ -1,5 +1,9 @@
 export type ThemePreference = 'light' | 'dark' | 'system';
 
+export type WorkspaceLanguage = 'auto' | 'en' | 'hi' | 'hinglish';
+
+export type ActiveSection = 'chat' | 'images' | 'library' | 'plugins' | 'scheduled' | 'maps' | 'jobs';
+
 export interface Attachment {
   id: string;
   name: string;
@@ -66,4 +70,171 @@ export interface UserProfile {
   email: string;
   role: string;
   customInstruction: string;
+}
+
+export interface LibraryVisualAsset {
+  id: string;
+  title: string;
+  prompt: string;
+  style: string;
+  aspectRatio: '1:1' | '16:9' | '4:3' | '3:4';
+  svg?: string;
+  imageDataUrl?: string;
+  engineUsed?: string;
+  createdAt: number;
+}
+
+export interface ScheduledTask {
+  id: string;
+  title: string;
+  prompt: string;
+  cadence: 'manual' | 'hourly' | 'daily';
+  enabled: boolean;
+  createdAt: number;
+  lastRunAt?: number;
+  lastConversationId?: string;
+  lastStatus?: 'ok' | 'error';
+  lastError?: string;
+}
+
+export interface PluginSettings {
+  webSearch: boolean;
+  urlContext: boolean;
+  voiceDictation: boolean;
+  speechOutput: boolean;
+}
+
+export interface SidebarPrefs {
+  showImages: boolean;
+  showLibrary: boolean;
+  showPlugins: boolean;
+  showMore: boolean;
+}
+
+export type AvatarSkinTone = 'porcelain' | 'fair' | 'warm' | 'golden' | 'olive' | 'caramel';
+
+export interface AvatarSettings {
+  speechSpeed: number;
+  greetingPhrase: string;
+  skinTone: AvatarSkinTone;
+  autoSingInFreeTime: boolean;
+  preferredVoiceURI?: string;
+  voiceLanguage?: 'auto' | 'hi-IN' | 'en-US';
+}
+
+export type MemoryCategory = 'preference' | 'personal' | 'work' | 'instruction' | 'fact';
+
+export interface MemoryItem {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PendingMemorySuggestion {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  sourcePreview: string;
+}
+
+export type VaultProviderKey =
+  | 'GEMINI_API_KEY'
+  | 'OPENAI_API_KEY'
+  | 'ANTHROPIC_API_KEY'
+  | 'OLLAMA_BASE_URL'
+  | 'SD_WEBUI_URL';
+
+export interface VaultStatusEntry {
+  configured: boolean;
+  preview: string;
+  source: 'dpapi' | 'env' | 'none';
+}
+
+export interface VaultStatusResponse {
+  available: boolean;
+  encryptionBackend: string;
+  entries: Record<VaultProviderKey, VaultStatusEntry>;
+}
+
+export interface PickedDesktopDocument {
+  name: string;
+  size: number;
+  mimeType: string;
+  ext: string;
+  base64: string;
+}
+
+declare global {
+  interface Window {
+    elisaDesktop?: {
+      platform: string;
+      isDesktopApp: boolean;
+      version: string;
+      vault: {
+        getStatus: () => Promise<VaultStatusResponse>;
+        setKey: (
+          provider: VaultProviderKey,
+          value: string
+        ) => Promise<{ ok: boolean; error?: string; status?: VaultStatusResponse }>;
+        deleteKey: (
+          provider: VaultProviderKey
+        ) => Promise<{ ok: boolean; status?: VaultStatusResponse }>;
+        testProvider: (
+          provider: 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'sd'
+        ) => Promise<{ ok: boolean; message: string }>;
+      };
+      files: {
+        pickDocuments: () => Promise<{ canceled: boolean; files: PickedDesktopDocument[] }>;
+      };
+      system: {
+        openVaultFolder: () => Promise<{ ok: boolean }>;
+        importEnvFile: () => Promise<{ ok: boolean; canceled?: boolean; importedKeys?: string[]; message?: string }>;
+      };
+    };
+  }
+}
+
+export type JobApplicationStatus = 'Ready to Send' | 'Applied' | 'Manual Review';
+
+export interface MasterJobProfile {
+  fullName: string;
+  targetRole: string;
+  preferredRegions: string[];
+  expectedSalary: string;
+  visaSponsorship: string;
+  engineeringTools: string;
+  resumeFileName: string;
+  resumeText: string;
+  updatedAt: number;
+}
+
+export interface RecruiterQaItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+export interface TailoredQaAnswer {
+  question: string;
+  answer: string;
+}
+
+export interface JobApplicationRecord {
+  id: string;
+  company: string;
+  roleTitle: string;
+  location: string;
+  jobDescription: string;
+  matchScore: number;
+  strengths: string[];
+  gaps: string[];
+  tailoredSummary: string;
+  coverLetter: string;
+  tailoredAnswers: TailoredQaAnswer[];
+  status: JobApplicationStatus;
+  createdAt: number;
+  updatedAt: number;
 }

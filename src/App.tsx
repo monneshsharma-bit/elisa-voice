@@ -3,32 +3,126 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { Check, Lock, Sparkles, X } from 'lucide-react';
 import {
+  ActiveSection,
   Attachment,
+  AvatarSettings,
   ChatMessage,
   Conversation,
+  LibraryVisualAsset,
+  MemoryItem,
+  PendingMemorySuggestion,
+  PluginSettings,
   ProviderOption,
+  ScheduledTask,
+  SidebarPrefs,
   ThemePreference,
   TokenUsage,
   UserProfile,
   WebSource,
+  WorkspaceLanguage,
 } from './types/chat';
+import type { SettingsTab } from './components/Modals';
+import type { LegalDocTab } from './components/LegalModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { ChatMessageList } from './components/ChatMessageList';
 import { Composer } from './components/Composer';
-import { AppsModal, RoadmapModal, SettingsModal } from './components/Modals';
-import { ShareModal } from './components/ShareModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import {
+  apiUrl,
+  detectNameInChatMessage,
+  isPersonalizedUserName,
+} from './lib/nameExtractor';
+import { loadAvatarSettings, saveAvatarSettings } from './lib/avatarSettings';
+import { getInstantLocalAnswer, saveCachedQaAnswer } from './lib/instantAnswer';
+import {
+  detectMemorySuggestion,
+  loadMemories,
+  saveMemories,
+  stripSensitiveFromMemory,
+} from './lib/memoryManager';
+import { pushAndMergeCloudSync } from './lib/firebaseSync';
+
+const AppsModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.AppsModal }))
+);
+const RoadmapModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.RoadmapModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.SettingsModal }))
+);
+const CustomizeSidebarModal = lazy(() =>
+  import('./components/WorkspaceViews').then((m) => ({ default: m.CustomizeSidebarModal }))
+);
+const ImagesView = lazy(() =>
+  import('./components/WorkspaceViews').then((m) => ({ default: m.ImagesView }))
+);
+const LibraryView = lazy(() =>
+  import('./components/WorkspaceViews').then((m) => ({ default: m.LibraryView }))
+);
+const MapsView = lazy(() =>
+  import('./components/WorkspaceViews').then((m) => ({ default: m.MapsView }))
+);
+const PluginsView = lazy(() =>
+  import('./components/WorkspaceViews').then((m) => ({ default: m.PluginsView }))
+);
+const ScheduledView = lazy(() =>
+  import('./components/WorkspaceViews').then((m) => ({ default: m.ScheduledView }))
+);
+const ShareModal = lazy(() =>
+  import('./components/ShareModal').then((m) => ({ default: m.ShareModal }))
+);
+const SongStudioModal = lazy(() =>
+  import('./components/SongStudioModal').then((m) => ({ default: m.SongStudioModal }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const ElisaVoiceAvatar = lazy(() =>
+  import('./components/ElisaVoiceAvatar').then((m) => ({ default: m.ElisaVoiceAvatar }))
+);
+const GlobalJobAgentView = lazy(() =>
+  import('./components/GlobalJobAgentView').then((m) => ({ default: m.GlobalJobAgentView }))
+);
+const LegalModal = lazy(() =>
+  import('./components/LegalModal').then((m) => ({ default: m.LegalModal }))
+);
+import {
+  getAppCheckHeader,
+  subscribeFirebaseAuth,
+  syncFirebaseUserAccount,
+  testConnection,
+} from './lib/firebase';
 
 const CONVERSATIONS_KEY = 'elisa-conversations-v1';
 const PROFILE_KEY = 'elisa-profile-v1';
 const THEME_KEY = 'elisa-theme';
 const WORKSPACE_ID_KEY = 'elisa-workspace-id';
+const VISUALS_KEY = 'elisa-visuals-v1';
+const SCHEDULED_KEY = 'elisa-scheduled-v1';
+const PLUGINS_KEY = 'elisa-plugins-v1';
+const SIDEBAR_PREFS_KEY = 'elisa-sidebar-prefs-v1';
+
+const DEFAULT_PLUGINS: PluginSettings = {
+  webSearch: true,
+  urlContext: true,
+  voiceDictation: true,
+  speechOutput: true,
+};
+
+const DEFAULT_SIDEBAR_PREFS: SidebarPrefs = {
+  showImages: true,
+  showLibrary: true,
+  showPlugins: true,
+  showMore: true,
+};
 
 const DEFAULT_PROFILE: UserProfile = {
   name: 'Workspace User',
@@ -44,9 +138,15 @@ const FALLBACK_PROVIDERS: ProviderOption[] = [
     configured: false,
     models: [
       {
+        id: 'gemini-3.5-flash-lite',
+        label: 'Gemini 3.5 Flash Lite (Instant)',
+        description: 'Fastest zero-think streaming for instant replies',
+        available: true,
+      },
+      {
         id: 'gemini-4-hydrogen',
         label: 'Gemini 4 Hydrogen',
-        description: 'Balanced reasoning, fast streaming, multimodal & live web search',
+        description: 'Deep reasoning, multimodal & live web search',
         available: true,
       },
     ],
@@ -110,6 +210,17 @@ function loadProfile(): UserProfile {
   }
 }
 
+function loadJsonState<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function WorkspaceApp() {
   const [theme, setTheme] = useState<ThemePreference>(loadInitialTheme);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
@@ -121,7 +232,26 @@ function WorkspaceApp() {
   const [workspaceId] = useState<string>(getOrCreateWorkspaceId);
   const [conversations, setConversations] = useState<Conversation[]>(loadConversations);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<ActiveSection>('chat');
   const [userProfile, setUserProfile] = useState<UserProfile>(loadProfile);
+  const [libraryVisuals, setLibraryVisuals] = useState<LibraryVisualAsset[]>(() =>
+    loadJsonState<LibraryVisualAsset[]>(VISUALS_KEY, [])
+  );
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>(() =>
+    loadJsonState<ScheduledTask[]>(SCHEDULED_KEY, [])
+  );
+  const [pluginSettings, setPluginSettings] = useState<PluginSettings>(() => ({
+    ...DEFAULT_PLUGINS,
+    ...loadJsonState<Partial<PluginSettings>>(PLUGINS_KEY, {}),
+  }));
+  const [sidebarPrefs, setSidebarPrefs] = useState<SidebarPrefs>(() => ({
+    ...DEFAULT_SIDEBAR_PREFS,
+    ...loadJsonState<Partial<SidebarPrefs>>(SIDEBAR_PREFS_KEY, {}),
+  }));
+  const [avatarSettings, setAvatarSettings] = useState<AvatarSettings>(loadAvatarSettings);
+  const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
+  const [customizeSidebarOpen, setCustomizeSidebarOpen] = useState(false);
+  const [webSearchReady, setWebSearchReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const hydratedFromServerRef = useRef(false);
 
@@ -129,16 +259,46 @@ function WorkspaceApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [providers, setProviders] = useState<ProviderOption[]>(FALLBACK_PROVIDERS);
-  const [selectedModel, setSelectedModel] = useState('gemini-4-hydrogen');
+  const [selectedModel, setSelectedModel] = useState('gemini-3.5-flash-lite');
 
   const [composerValue, setComposerValue] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [roadmapOpen, setRoadmapOpen] = useState(false);
   const [appsOpen, setAppsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [songStudioOpen, setSongStudioOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [voiceAvatarOpen, setVoiceAvatarOpen] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalDocTab | null>(null);
+  const [workspaceLanguage, setWorkspaceLanguage] = useState<WorkspaceLanguage>(() => {
+    try {
+      const saved = localStorage.getItem('elisa-language-v1');
+      if (saved === 'auto' || saved === 'en' || saved === 'hi' || saved === 'hinglish') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'auto';
+  });
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
+  const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
+
+  const [memories, setMemories] = useState<MemoryItem[]>(loadMemories);
+  const [memoryEnabled, setMemoryEnabled] = useState<boolean>(() =>
+    loadJsonState<boolean>('elisa-memory-enabled-v1', true)
+  );
+  const [pendingMemory, setPendingMemory] = useState<PendingMemorySuggestion | null>(null);
+  const [cloudDocConsent, setCloudDocConsent] = useState<boolean>(false);
+
+  const [profileLocked, setProfileLocked] = useState<boolean>(false);
+  const [lockPasswordInput, setLockPasswordInput] = useState<string>('');
+  const [lockError, setLockError] = useState<string | null>(null);
   const [publicUrl, setPublicUrl] = useState<string>(() => {
     if (typeof window === 'undefined') {
       return 'https://ais-pre-bv6os7lbuby3pfjjbnr5rg-452689178807.asia-northeast1.run.app';
@@ -213,15 +373,124 @@ function WorkspaceApp() {
     }
   }, [userProfile]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(VISUALS_KEY, JSON.stringify(libraryVisuals));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [libraryVisuals]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SCHEDULED_KEY, JSON.stringify(scheduledTasks));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [scheduledTasks]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PLUGINS_KEY, JSON.stringify(pluginSettings));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pluginSettings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_PREFS_KEY, JSON.stringify(sidebarPrefs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sidebarPrefs]);
+
+  useEffect(() => {
+    saveAvatarSettings(avatarSettings);
+  }, [avatarSettings]);
+
+  const handleChangeLanguage = useCallback((nextLang: WorkspaceLanguage) => {
+    setWorkspaceLanguage(nextLang);
+    try {
+      localStorage.setItem('elisa-language-v1', nextLang);
+    } catch {
+      // Ignore storage errors
+    }
+    setAvatarSettings((prev) => ({
+      ...prev,
+      voiceLanguage: nextLang === 'en' ? 'en-US' : nextLang === 'hi' ? 'hi-IN' : 'auto',
+    }));
+  }, []);
+
+  useEffect(() => {
+    saveMemories(memories);
+  }, [memories]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('elisa-memory-enabled-v1', JSON.stringify(memoryEnabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [memoryEnabled]);
+
+  useEffect(() => {
+    fetch(apiUrl('/api/profile-lock/status'))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { enabled?: boolean } | null) => {
+        if (data?.enabled) {
+          setProfileLocked(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Verify Firestore connection & observe signed-in Firebase Gmail users
+  useEffect(() => {
+    void testConnection();
+    const unsub = subscribeFirebaseAuth((user) => {
+      const verified = Boolean(user && user.emailVerified);
+      setFirebaseUid(verified && user ? user.uid : null);
+      setFirebaseUserEmail(verified && user ? user.email ?? null : null);
+      if (verified && user?.displayName && !isPersonalizedUserName(userProfile.name)) {
+        setUserProfile((prev) => ({ ...prev, name: user.displayName || prev.name }));
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseUid) return;
+    void syncFirebaseUserAccount({
+      displayName: userProfile.name,
+    }).catch(() => {
+      // Keep local workspace functioning smoothly even if rules/network reject
+    });
+  }, [firebaseUid, userProfile.name]);
+
+  // Pre-warm TCP/TLS connection on mobile/APK so live Q&A answers stream in milliseconds
+  useEffect(() => {
+    const pingHealth = () => {
+      void fetch(apiUrl('/api/health'), { cache: 'no-store' }).catch(() => {});
+    };
+    pingHealth();
+    const timer = window.setInterval(pingHealth, 45_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   // Load server-saved workspace on mount if local cache is empty
   useEffect(() => {
-    fetch(`/api/workspace/${encodeURIComponent(workspaceId)}`)
+    fetch(apiUrl(`/api/workspace/${encodeURIComponent(workspaceId)}`))
       .then((res) => (res.ok ? res.json() : null))
       .then(
         (
           data: {
             conversations?: Conversation[];
             userProfile?: UserProfile | null;
+            libraryVisuals?: LibraryVisualAsset[];
+            scheduledTasks?: ScheduledTask[];
+            pluginSettings?: PluginSettings | null;
+            sidebarPrefs?: SidebarPrefs | null;
           } | null
         ) => {
           hydratedFromServerRef.current = true;
@@ -236,6 +505,26 @@ function WorkspaceApp() {
           if (data.userProfile) {
             setUserProfile((prev) => ({ ...prev, ...data.userProfile }));
           }
+          if (
+            Array.isArray(data.libraryVisuals) &&
+            data.libraryVisuals.length > 0 &&
+            libraryVisuals.length === 0
+          ) {
+            setLibraryVisuals(data.libraryVisuals);
+          }
+          if (
+            Array.isArray(data.scheduledTasks) &&
+            data.scheduledTasks.length > 0 &&
+            scheduledTasks.length === 0
+          ) {
+            setScheduledTasks(data.scheduledTasks);
+          }
+          if (data.pluginSettings) {
+            setPluginSettings((prev) => ({ ...prev, ...data.pluginSettings }));
+          }
+          if (data.sidebarPrefs) {
+            setSidebarPrefs((prev) => ({ ...prev, ...data.sidebarPrefs }));
+          }
         }
       )
       .catch(() => {
@@ -245,15 +534,26 @@ function WorkspaceApp() {
   }, [workspaceId]);
 
   const saveWorkspaceToServer = useCallback(
-    async (convsToSave: Conversation[], profileToSave: UserProfile) => {
+    async (
+      convsToSave: Conversation[],
+      profileToSave: UserProfile,
+      visualsToSave = libraryVisuals,
+      tasksToSave = scheduledTasks,
+      pluginsToSave = pluginSettings,
+      prefsToSave = sidebarPrefs
+    ) => {
       setSaveStatus('saving');
       try {
-        const res = await fetch(`/api/workspace/${encodeURIComponent(workspaceId)}`, {
+        const res = await fetch(apiUrl(`/api/workspace/${encodeURIComponent(workspaceId)}`), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             conversations: convsToSave,
             userProfile: profileToSave,
+            libraryVisuals: visualsToSave,
+            scheduledTasks: tasksToSave,
+            pluginSettings: pluginsToSave,
+            sidebarPrefs: prefsToSave,
           }),
         });
         if (!res.ok) throw new Error('Save failed');
@@ -262,36 +562,58 @@ function WorkspaceApp() {
         setSaveStatus('error');
       }
     },
-    [workspaceId]
+    [workspaceId, libraryVisuals, scheduledTasks, pluginSettings, sidebarPrefs]
   );
 
   // Debounced auto-save to server when not streaming
   useEffect(() => {
     if (!hydratedFromServerRef.current || isStreaming) return;
     const timer = setTimeout(() => {
-      void saveWorkspaceToServer(conversations, userProfile);
+      void saveWorkspaceToServer(
+        conversations,
+        userProfile,
+        libraryVisuals,
+        scheduledTasks,
+        pluginSettings,
+        sidebarPrefs
+      );
     }, 1200);
     return () => clearTimeout(timer);
-  }, [conversations, userProfile, isStreaming, saveWorkspaceToServer]);
+  }, [
+    conversations,
+    userProfile,
+    libraryVisuals,
+    scheduledTasks,
+    pluginSettings,
+    sidebarPrefs,
+    isStreaming,
+    saveWorkspaceToServer,
+  ]);
+
+  const refreshProviders = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl('/api/providers'));
+      const data = (await res.json()) as { providers?: ProviderOption[] };
+      if (Array.isArray(data.providers) && data.providers.length > 0) {
+        setProviders(data.providers);
+      }
+    } catch {
+      // Keep current providers list if refresh fails
+    }
+  }, []);
 
   // Fetch live server provider availability and public shareable URL
   useEffect(() => {
-    fetch('/api/providers')
-      .then((res) => res.json())
-      .then((data: { providers?: ProviderOption[] }) => {
-        if (Array.isArray(data.providers) && data.providers.length > 0) {
-          setProviders(data.providers);
-        }
-      })
-      .catch(() => {
-        // Keep fallback state if server check fails
-      });
+    void refreshProviders();
 
-    fetch('/api/connectivity')
+    fetch(apiUrl('/api/connectivity'))
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { publicUrl?: string } | null) => {
+      .then((data: { publicUrl?: string; webSearchReady?: boolean } | null) => {
         if (data?.publicUrl) {
           setPublicUrl(data.publicUrl);
+        }
+        if (typeof data?.webSearchReady === 'boolean') {
+          setWebSearchReady(data.webSearchReady);
         }
       })
       .catch(() => {
@@ -303,7 +625,7 @@ function WorkspaceApp() {
         ? new URLSearchParams(window.location.search).get('share')
         : null;
     if (shareId) {
-      fetch(`/api/shares/${encodeURIComponent(shareId)}`)
+      fetch(apiUrl(`/api/shares/${encodeURIComponent(shareId)}`))
         .then(async (res) => {
           const data = (await res.json()) as {
             id?: string;
@@ -337,6 +659,15 @@ function WorkspaceApp() {
     [conversations, activeConversationId]
   );
 
+  const handleUpdateUserName = useCallback((name: string) => {
+    const clean = name.trim().slice(0, 48);
+    if (!clean) return;
+    setUserProfile((prev) => ({
+      ...prev,
+      name: clean,
+    }));
+  }, []);
+
   const handleStop = useCallback(() => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
@@ -363,7 +694,11 @@ function WorkspaceApp() {
         e.preventDefault();
         setSidebarOpen((prev) => !prev);
       } else if (e.key === 'Escape') {
-        if (settingsOpen) {
+        if (legalTab) {
+          setLegalTab(null);
+        } else if (authOpen) {
+          setAuthOpen(false);
+        } else if (settingsOpen) {
           setSettingsOpen(false);
         } else if (roadmapOpen) {
           setRoadmapOpen(false);
@@ -378,7 +713,7 @@ function WorkspaceApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNewChat, handleStop, isStreaming, settingsOpen, roadmapOpen, appsOpen, shareOpen]);
+  }, [handleNewChat, handleStop, isStreaming, legalTab, authOpen, settingsOpen, roadmapOpen, appsOpen, shareOpen]);
 
   const streamAssistantReply = useCallback(
     async (
@@ -395,6 +730,7 @@ function WorkspaceApp() {
       let accumulated = '';
       let finalUsage: TokenUsage | undefined;
       let finalSources: WebSource[] | undefined;
+      let finalWebSearchUsed = false;
 
       const updateAssistantMessage = (patch: Partial<ChatMessage>) => {
         setConversations((prev) =>
@@ -412,14 +748,31 @@ function WorkspaceApp() {
         );
       };
 
+      const normalizedModel =
+        modelToUse === 'gemini-3.1-flash-lite' ? 'gemini-3.5-flash-lite' : modelToUse;
+
       try {
-        const response = await fetch('/api/chat', {
+        const appCheckHeaders = await getAppCheckHeader();
+        const response = await fetch(apiUrl('/api/chat'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...appCheckHeaders,
+          },
           signal: controller.signal,
           body: JSON.stringify({
-            model: modelToUse,
+            model: normalizedModel,
+            language: workspaceLanguage,
+            webSearch: pluginSettings.webSearch,
+            urlContext: pluginSettings.urlContext,
+            userName: isPersonalizedUserName(userProfile.name) ? userProfile.name : undefined,
             systemInstruction: userProfile.customInstruction || undefined,
+            memories: memoryEnabled
+              ? memories
+                  .filter((m) => m.enabled)
+                  .slice(0, 20)
+                  .map((m) => ({ category: m.category, content: m.content }))
+              : undefined,
             messages: historyForApi.map((m) => ({
               role: m.role,
               content: m.content,
@@ -436,8 +789,14 @@ function WorkspaceApp() {
         if (!response.ok) {
           let errorText = `Request failed (${response.status})`;
           try {
-            const errJson = (await response.json()) as { error?: string };
-            if (errJson.error) errorText = errJson.error;
+            const contentType = response.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              const errJson = (await response.json()) as { error?: string };
+              if (errJson.error) errorText = errJson.error;
+            } else if (response.status === 404) {
+              errorText =
+                'Server endpoint unavailable (404). Make sure the live ELISA-VOICE app is published or open the live web URL in Mobile Chrome.';
+            }
           } catch {
             // Use default status message
           }
@@ -474,6 +833,7 @@ function WorkspaceApp() {
                 done?: boolean;
                 error?: string;
                 usage?: TokenUsage;
+                webSearchUsed?: boolean;
                 sources?: WebSource[];
               };
 
@@ -494,6 +854,10 @@ function WorkspaceApp() {
                 finalUsage = payload.usage;
               }
 
+              if (typeof payload.webSearchUsed === 'boolean') {
+                finalWebSearchUsed = payload.webSearchUsed;
+              }
+
               if (Array.isArray(payload.sources) && payload.sources.length > 0) {
                 finalSources = payload.sources;
               }
@@ -503,10 +867,19 @@ function WorkspaceApp() {
           }
         }
 
+        const lastQuestion =
+          [...historyForApi]
+            .reverse()
+            .find((m) => m.role === 'user')?.content ?? '';
+        if (lastQuestion && accumulated.trim().length > 0 && !finalWebSearchUsed) {
+          saveCachedQaAnswer(lastQuestion, accumulated);
+        }
+
         updateAssistantMessage({
-          content: accumulated,
+          content: accumulated || 'No response received. Please click Regenerate.',
           usage: finalUsage,
           sources: finalSources,
+          webSearchUsed: finalWebSearchUsed,
           durationMs: Date.now() - startedAt,
         });
       } catch (err: unknown) {
@@ -529,7 +902,15 @@ function WorkspaceApp() {
         setIsStreaming(false);
       }
     },
-    [userProfile.customInstruction]
+    [
+      userProfile.name,
+      userProfile.customInstruction,
+      pluginSettings.webSearch,
+      pluginSettings.urlContext,
+      workspaceLanguage,
+      memoryEnabled,
+      memories,
+    ]
   );
 
   const sendMessage = useCallback(
@@ -538,6 +919,23 @@ function WorkspaceApp() {
       const currentAttachments = overridePrompt ? [] : attachments;
       if (!text && currentAttachments.length === 0) return;
       if (isStreaming) return;
+
+      const detectedName = detectNameInChatMessage(text);
+      if (detectedName) {
+        handleUpdateUserName(detectedName);
+      }
+
+      if (memoryEnabled && currentAttachments.length === 0) {
+        const memSug = detectMemorySuggestion(text, memories);
+        if (memSug) {
+          setPendingMemory(memSug);
+        }
+      }
+
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const offlineReply = isOffline
+        ? getInstantLocalAnswer(text, userProfile.name, currentAttachments.length > 0)
+        : null;
 
       const now = Date.now();
       const userMsg: ChatMessage = {
@@ -550,13 +948,15 @@ function WorkspaceApp() {
       const assistantMsg: ChatMessage = {
         id: createId(),
         role: 'assistant',
-        content: '',
+        content: offlineReply ?? '',
         createdAt: now + 1,
         model: selectedModel,
-        webSearchUsed: true,
+        webSearchUsed: false,
+        durationMs: offlineReply ? Math.max(1, Date.now() - now) : undefined,
         feedback: null,
       };
 
+      setActiveSection('chat');
       let targetConversationId = activeConversationId;
       let nextHistory: ChatMessage[] = [];
 
@@ -597,6 +997,10 @@ function WorkspaceApp() {
         setAttachments([]);
       }
 
+      if (offlineReply) {
+        return;
+      }
+
       await streamAssistantReply(
         targetConversationId,
         nextHistory,
@@ -611,9 +1015,86 @@ function WorkspaceApp() {
       selectedModel,
       activeConversationId,
       conversations,
+      userProfile.name,
       streamAssistantReply,
+      handleUpdateUserName,
+      pluginSettings.webSearch,
     ]
   );
+
+  const runScheduledTask = useCallback(
+    async (task: ScheduledTask) => {
+      if (isStreaming || runningTaskId) return;
+      setRunningTaskId(task.id);
+
+      const now = Date.now();
+      const convId = createId();
+      const userMsg: ChatMessage = {
+        id: createId(),
+        role: 'user',
+        content: task.prompt,
+        createdAt: now,
+      };
+      const assistantMsg: ChatMessage = {
+        id: createId(),
+        role: 'assistant',
+        content: '',
+        createdAt: now + 1,
+        model: selectedModel,
+        webSearchUsed: pluginSettings.webSearch,
+        feedback: null,
+      };
+
+      const newConv: Conversation = {
+        id: convId,
+        title: `[Scheduled] ${task.title}`.slice(0, 56),
+        createdAt: now,
+        updatedAt: now,
+        pinned: false,
+        archived: false,
+        model: selectedModel,
+        messages: [userMsg, assistantMsg],
+      };
+
+      setConversations((prev) => [newConv, ...prev]);
+      setScheduledTasks((prev) =>
+        prev.map((t) =>
+          t.id === task.id ? { ...t, lastRunAt: now, lastConversationId: convId } : t
+        )
+      );
+
+      try {
+        await streamAssistantReply(convId, [userMsg], assistantMsg.id, selectedModel);
+        setScheduledTasks((prev) =>
+          prev.map((t) => (t.id === task.id ? { ...t, lastStatus: 'ok' } : t))
+        );
+      } catch {
+        setScheduledTasks((prev) =>
+          prev.map((t) => (t.id === task.id ? { ...t, lastStatus: 'error' } : t))
+        );
+      } finally {
+        setRunningTaskId(null);
+      }
+    },
+    [isStreaming, runningTaskId, selectedModel, pluginSettings.webSearch, streamAssistantReply]
+  );
+
+  // Automatic background check every 60s for due hourly/daily scheduled prompts
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (isStreaming || runningTaskId) return;
+      const now = Date.now();
+      const due = scheduledTasks.find((t) => {
+        if (!t.enabled || t.cadence === 'manual') return false;
+        const intervalMs = t.cadence === 'hourly' ? 3_600_000 : 86_400_000;
+        return !t.lastRunAt || now - t.lastRunAt >= intervalMs;
+      });
+      if (due) {
+        void runScheduledTask(due);
+      }
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [scheduledTasks, isStreaming, runningTaskId, runScheduledTask]);
 
   const handleRegenerate = useCallback(
     async (assistantMessageId: string) => {
@@ -761,13 +1242,21 @@ function WorkspaceApp() {
         isMobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onToggleCollapse={() => setSidebarOpen(false)}
+        activeSection={activeSection}
+        onSelectSection={(sec) => setActiveSection(sec)}
+        sidebarPrefs={sidebarPrefs}
+        onOpenCustomizeSidebar={() => setCustomizeSidebarOpen(true)}
         conversations={conversations}
         activeConversationId={activeConversationId}
         onSelectConversation={(id) => {
           if (isStreaming) handleStop();
+          setActiveSection('chat');
           setActiveConversationId(id);
         }}
-        onNewChat={handleNewChat}
+        onNewChat={() => {
+          setActiveSection('chat');
+          handleNewChat();
+        }}
         onRenameConversation={(id, title) =>
           setConversations((prev) =>
             prev.map((c) => (c.id === id ? { ...c, title, updatedAt: Date.now() } : c))
@@ -797,9 +1286,18 @@ function WorkspaceApp() {
         theme={theme}
         resolvedDark={resolvedDark}
         onQuickToggleTheme={() => setTheme(resolvedDark ? 'light' : 'dark')}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsTab('general');
+          setSettingsOpen(true);
+        }}
         onOpenRoadmap={() => setRoadmapOpen(true)}
         onOpenApps={() => setAppsOpen(true)}
+        onOpenSongStudio={() => setSongStudioOpen(true)}
+        firebaseLabel={firebaseUserEmail}
+        onOpenAuth={() => setAuthOpen(true)}
+        voiceAvatarOpen={voiceAvatarOpen}
+        onToggleVoiceAvatar={() => setVoiceAvatarOpen((v) => !v)}
+        onOpenLegal={(tab) => setLegalTab(tab)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -810,7 +1308,7 @@ function WorkspaceApp() {
           providers={providers}
           selectedModel={selectedModel}
           onSelectModel={setSelectedModel}
-          activeConversation={activeConversation}
+          activeConversation={activeSection === 'chat' ? activeConversation : null}
           onTogglePin={(id) =>
             setConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c))
@@ -820,139 +1318,458 @@ function WorkspaceApp() {
           onSaveWorkspace={() => void saveWorkspaceToServer(conversations, userProfile)}
           saveStatus={saveStatus}
           onOpenShare={() => setShareOpen(true)}
-          onNewChat={handleNewChat}
+          onNewChat={() => {
+            setActiveSection('chat');
+            handleNewChat();
+          }}
           resolvedDark={resolvedDark}
           onToggleTheme={() => setTheme(resolvedDark ? 'light' : 'dark')}
+          firebaseLabel={firebaseUserEmail}
+          onOpenAuth={() => setAuthOpen(true)}
+          workspaceLanguage={workspaceLanguage}
+          onChangeLanguage={handleChangeLanguage}
+          voiceAvatarOpen={voiceAvatarOpen}
+          onToggleVoiceAvatar={() => setVoiceAvatarOpen((v) => !v)}
         />
 
         <main className="flex min-h-0 flex-1 flex-col">
-          {sharedLoadError && !activeConversation && (
-            <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-yellow-500/30 dark:bg-yellow-500/10 dark:text-yellow-200 flex items-center justify-between gap-3">
-              <span>{sharedLoadError}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setSharedLoadError(null);
-                  window.history.replaceState({}, '', window.location.pathname);
+          {activeSection === 'images' ? (
+            <Suspense fallback={null}>
+              <ImagesView
+                visuals={libraryVisuals}
+                onSaveVisual={(asset) => setLibraryVisuals((prev) => [asset, ...prev])}
+                onDeleteVisual={(id) =>
+                  setLibraryVisuals((prev) => prev.filter((v) => v.id !== id))
+                }
+                onStartChatWithPrompt={(prompt) => {
+                  setActiveSection('chat');
+                  setActiveConversationId(null);
+                  void sendMessage(prompt);
                 }}
-                className="font-semibold underline hover:no-underline"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {sharedSnapshot && !activeConversation ? (
+              />
+            </Suspense>
+          ) : activeSection === 'library' ? (
+            <Suspense fallback={null}>
+              <LibraryView
+                conversations={conversations}
+                visuals={libraryVisuals}
+                onDeleteVisual={(id) =>
+                  setLibraryVisuals((prev) => prev.filter((v) => v.id !== id))
+                }
+                onOpenConversation={(id) => {
+                  setActiveSection('chat');
+                  setActiveConversationId(id);
+                }}
+                onOpenImagesStudio={() => setActiveSection('images')}
+              />
+            </Suspense>
+          ) : activeSection === 'plugins' ? (
+            <Suspense fallback={null}>
+              <PluginsView
+                plugins={pluginSettings}
+                onUpdatePlugins={setPluginSettings}
+                webSearchReady={webSearchReady}
+                onTryPrompt={(prompt) => {
+                  setActiveSection('chat');
+                  setActiveConversationId(null);
+                  void sendMessage(prompt);
+                }}
+              />
+            </Suspense>
+          ) : activeSection === 'scheduled' ? (
+            <Suspense fallback={null}>
+              <ScheduledView
+                tasks={scheduledTasks}
+                runningTaskId={runningTaskId}
+                onAddTask={(task) =>
+                  setScheduledTasks((prev) => [
+                    {
+                      ...task,
+                      id: createId(),
+                      createdAt: Date.now(),
+                    },
+                    ...prev,
+                  ])
+                }
+                onToggleTask={(id) =>
+                  setScheduledTasks((prev) =>
+                    prev.map((t) => (t.id === id ? { ...t, enabled: !t.enabled } : t))
+                  )
+                }
+                onDeleteTask={(id) =>
+                  setScheduledTasks((prev) => prev.filter((t) => t.id !== id))
+                }
+                onRunNow={(task) => void runScheduledTask(task)}
+                onOpenConversation={(id) => {
+                  setActiveSection('chat');
+                  setActiveConversationId(id);
+                }}
+              />
+            </Suspense>
+          ) : activeSection === 'maps' ? (
+            <Suspense fallback={null}>
+              <MapsView
+                onSendToChat={(prompt) => {
+                  setActiveSection('chat');
+                  setActiveConversationId(null);
+                  void sendMessage(prompt);
+                }}
+              />
+            </Suspense>
+          ) : activeSection === 'jobs' ? (
+            <Suspense fallback={null}>
+              <GlobalJobAgentView defaultName={userProfile.name} />
+            </Suspense>
+          ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-200/80 bg-sky-50/80 px-4 py-2.5 text-xs dark:border-sky-500/20 dark:bg-sky-500/10">
-                <div className="min-w-0">
-                  <span className="font-semibold text-sky-900 dark:text-sky-200">
-                    Public Shared Conversation:
-                  </span>{' '}
-                  <span className="text-slate-700 dark:text-slate-300">
-                    {sharedSnapshot.title}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
+              {sharedLoadError && !activeConversation && (
+                <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-yellow-500/30 dark:bg-yellow-500/10 dark:text-yellow-200 flex items-center justify-between gap-3">
+                  <span>{sharedLoadError}</span>
                   <button
                     type="button"
                     onClick={() => {
-                      const importedId = createId();
-                      const now = Date.now();
-                      const importedConv: Conversation = {
-                        id: importedId,
-                        title: sharedSnapshot.title,
-                        createdAt: now,
-                        updatedAt: now,
-                        pinned: false,
-                        archived: false,
-                        model: sharedSnapshot.model,
-                        messages: sharedSnapshot.messages,
-                      };
-                      setConversations((prev) => [importedConv, ...prev]);
-                      setActiveConversationId(importedId);
-                      setSharedSnapshot(null);
+                      setSharedLoadError(null);
                       window.history.replaceState({}, '', window.location.pathname);
                     }}
-                    className="rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                    className="font-semibold underline hover:no-underline"
                   >
-                    Continue in My Workspace
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSharedSnapshot(null);
-                      window.history.replaceState({}, '', window.location.pathname);
-                    }}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                  >
-                    Start Fresh Chat
+                    Dismiss
                   </button>
                 </div>
-              </div>
-              <ChatMessageList
-                messages={sharedSnapshot.messages}
-                isStreaming={false}
-                onRegenerate={() => {}}
-                onContinue={() => {}}
-                onEditPrompt={() => {}}
-                onFeedback={() => {}}
+              )}
+
+              {sharedSnapshot && !activeConversation ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-200/80 bg-sky-50/80 px-4 py-2.5 text-xs dark:border-sky-500/20 dark:bg-sky-500/10">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-sky-900 dark:text-sky-200">
+                        Public Shared Conversation:
+                      </span>{' '}
+                      <span className="text-slate-700 dark:text-slate-300">
+                        {sharedSnapshot.title}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const importedId = createId();
+                          const now = Date.now();
+                          const importedConv: Conversation = {
+                            id: importedId,
+                            title: sharedSnapshot.title,
+                            createdAt: now,
+                            updatedAt: now,
+                            pinned: false,
+                            archived: false,
+                            model: sharedSnapshot.model,
+                            messages: sharedSnapshot.messages,
+                          };
+                          setConversations((prev) => [importedConv, ...prev]);
+                          setActiveConversationId(importedId);
+                          setSharedSnapshot(null);
+                          window.history.replaceState({}, '', window.location.pathname);
+                        }}
+                        className="rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                      >
+                        Continue in My Workspace
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSharedSnapshot(null);
+                          window.history.replaceState({}, '', window.location.pathname);
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        Start Fresh Chat
+                      </button>
+                    </div>
+                  </div>
+                  <ChatMessageList
+                    messages={sharedSnapshot.messages}
+                    isStreaming={false}
+                    onRegenerate={() => {}}
+                    onContinue={() => {}}
+                    onEditPrompt={() => {}}
+                    onFeedback={() => {}}
+                    speechOutputEnabled={pluginSettings.speechOutput}
+                    speechSpeed={avatarSettings.speechSpeed}
+                  />
+                </>
+              ) : activeConversation && activeConversation.messages.length > 0 ? (
+                <ChatMessageList
+                  messages={activeConversation.messages}
+                  isStreaming={isStreaming}
+                  onRegenerate={handleRegenerate}
+                  onContinue={handleContinue}
+                  onEditPrompt={handleEditPrompt}
+                  onFeedback={handleFeedback}
+                  speechOutputEnabled={pluginSettings.speechOutput}
+                  speechSpeed={avatarSettings.speechSpeed}
+                />
+              ) : (
+                <div className="flex flex-1 overflow-y-auto">
+                  <WelcomeScreen
+                    userName={userProfile.name}
+                    onSelectPrompt={(prompt) => void sendMessage(prompt)}
+                  />
+                </div>
+              )}
+
+              {pendingMemory && (
+                <div className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50/90 px-3.5 py-2 text-xs text-slate-800 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-slate-100">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Sparkles className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <span className="truncate">
+                      Save to Memory ({pendingMemory.category}): <strong>{pendingMemory.content}</strong>
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const now = Date.now();
+                        const clean = stripSensitiveFromMemory(pendingMemory.content);
+                        if (clean) {
+                          setMemories((prev) => [
+                            {
+                              id: `mem-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                              category: pendingMemory.category,
+                              content: clean,
+                              enabled: true,
+                              createdAt: now,
+                              updatedAt: now,
+                            },
+                            ...prev,
+                          ]);
+                        }
+                        setPendingMemory(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700"
+                    >
+                      <Check className="h-3 w-3" />
+                      <span>Remember</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingMemory(null)}
+                      aria-label="Dismiss memory suggestion"
+                      className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <Composer
+                value={composerValue}
+                onChange={setComposerValue}
+                attachments={attachments}
+                onAddAttachments={(files) => setAttachments((prev) => [...prev, ...files])}
+                onRemoveAttachment={(id) =>
+                  setAttachments((prev) => prev.filter((a) => a.id !== id))
+                }
+                onSend={() => void sendMessage()}
+                onStop={handleStop}
+                isStreaming={isStreaming}
+                voiceDictationEnabled={pluginSettings.voiceDictation}
+                selectedModel={selectedModel}
+                cloudDocConsent={cloudDocConsent}
+                onToggleCloudDocConsent={setCloudDocConsent}
+                onOpenLegal={(tab) => setLegalTab(tab)}
               />
             </>
-          ) : activeConversation && activeConversation.messages.length > 0 ? (
-            <ChatMessageList
-              messages={activeConversation.messages}
-              isStreaming={isStreaming}
-              onRegenerate={handleRegenerate}
-              onContinue={handleContinue}
-              onEditPrompt={handleEditPrompt}
-              onFeedback={handleFeedback}
-            />
-          ) : (
-            <div className="flex flex-1 overflow-y-auto">
-              <WelcomeScreen onSelectPrompt={(prompt) => void sendMessage(prompt)} />
-            </div>
           )}
-
-          <Composer
-            value={composerValue}
-            onChange={setComposerValue}
-            attachments={attachments}
-            onAddAttachments={(files) => setAttachments((prev) => [...prev, ...files])}
-            onRemoveAttachment={(id) =>
-              setAttachments((prev) => prev.filter((a) => a.id !== id))
-            }
-            onSend={() => void sendMessage()}
-            onStop={handleStop}
-            isStreaming={isStreaming}
-          />
         </main>
       </div>
 
-      <SettingsModal
-        isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        theme={theme}
-        onSetTheme={setTheme}
-        userProfile={userProfile}
-        onUpdateProfile={setUserProfile}
-        onExportAll={handleExportAll}
-        onClearAll={() => {
-          setConversations([]);
-          setActiveConversationId(null);
-        }}
-        conversationCount={conversations.length}
-      />
+      <Suspense fallback={null}>
+        {settingsOpen && (
+          <SettingsModal
+            isOpen={settingsOpen}
+            initialTab={settingsTab}
+            onClose={() => setSettingsOpen(false)}
+            theme={theme}
+            onSetTheme={setTheme}
+            userProfile={userProfile}
+            onUpdateProfile={setUserProfile}
+            avatarSettings={avatarSettings}
+            onUpdateAvatarSettings={setAvatarSettings}
+            onExportAll={handleExportAll}
+            onClearAll={() => {
+              setConversations([]);
+              setActiveConversationId(null);
+            }}
+            conversationCount={conversations.length}
+            providers={providers}
+            onRefreshProviders={refreshProviders}
+            memories={memories}
+            memoryEnabled={memoryEnabled}
+            onToggleMemoryEnabled={setMemoryEnabled}
+            onUpdateMemories={setMemories}
+            firebaseUid={firebaseUid}
+            firebaseUserEmail={firebaseUserEmail}
+            onOpenAuth={() => setAuthOpen(true)}
+            lastCloudSyncAt={lastCloudSyncAt}
+            workspaceLanguage={workspaceLanguage}
+            onChangeLanguage={handleChangeLanguage}
+            onSyncNow={async () => {
+              try {
+                const synced = await pushAndMergeCloudSync({
+                  userName: userProfile.name,
+                  memories,
+                  conversations,
+                  theme,
+                  selectedModel,
+                  avatarSettings,
+                  memoryEnabled,
+                });
+                setMemories(synced.mergedMemories);
+                setConversations(synced.mergedConversations);
+                if (synced.cloudPrefs) {
+                  setTheme(synced.cloudPrefs.theme);
+                  setMemoryEnabled(synced.cloudPrefs.memoryEnabled);
+                }
+                setLastCloudSyncAt(synced.syncedAt);
+                return {
+                  ok: true,
+                  message: `Synced ${synced.mergedConversations.length} chats and ${synced.mergedMemories.length} memories (API keys excluded).`,
+                };
+              } catch (err: unknown) {
+                return {
+                  ok: false,
+                  message: err instanceof Error ? err.message : 'Cloud sync failed.',
+                };
+              }
+            }}
+          />
+        )}
 
-      <RoadmapModal isOpen={roadmapOpen} onClose={() => setRoadmapOpen(false)} />
-      <AppsModal isOpen={appsOpen} onClose={() => setAppsOpen(false)} publicUrl={publicUrl} />
-      <ShareModal
-        isOpen={shareOpen}
-        onClose={() => setShareOpen(false)}
-        publicUrl={publicUrl}
-        activeConversation={activeConversation}
-      />
+        {roadmapOpen && <RoadmapModal isOpen={roadmapOpen} onClose={() => setRoadmapOpen(false)} />}
+        {appsOpen && <AppsModal isOpen={appsOpen} onClose={() => setAppsOpen(false)} publicUrl={publicUrl} />}
+        {shareOpen && (
+          <ShareModal
+            isOpen={shareOpen}
+            onClose={() => setShareOpen(false)}
+            publicUrl={publicUrl}
+            activeConversation={activeConversation}
+          />
+        )}
+        {customizeSidebarOpen && (
+          <CustomizeSidebarModal
+            isOpen={customizeSidebarOpen}
+            onClose={() => setCustomizeSidebarOpen(false)}
+            prefs={sidebarPrefs}
+            onUpdatePrefs={setSidebarPrefs}
+          />
+        )}
+        {songStudioOpen && (
+          <SongStudioModal
+            isOpen={songStudioOpen}
+            userName={userProfile.name}
+            onClose={() => setSongStudioOpen(false)}
+          />
+        )}
+        {authOpen && (
+          <AuthModal
+            isOpen={authOpen}
+            onClose={() => setAuthOpen(false)}
+            firebaseUid={firebaseUid}
+            firebaseUserEmail={firebaseUserEmail}
+          />
+        )}
+        {legalTab && (
+          <LegalModal
+            isOpen={Boolean(legalTab)}
+            initialTab={legalTab}
+            onClose={() => setLegalTab(null)}
+          />
+        )}
+        {voiceAvatarOpen && (
+          <ElisaVoiceAvatar
+            open={voiceAvatarOpen}
+            onClose={() => setVoiceAvatarOpen(false)}
+            userName={userProfile.name}
+            isStreaming={isStreaming}
+            speechOutputEnabled={pluginSettings.speechOutput}
+            latestAssistantReply={
+              activeConversation?.messages
+                .slice()
+                .reverse()
+                .find((m) => m.role === 'assistant' && !m.error)?.content
+            }
+            workspaceLanguage={workspaceLanguage}
+            avatarSettings={avatarSettings}
+            onUpdateAvatarSettings={setAvatarSettings}
+            onUpdateUserName={handleUpdateUserName}
+            onAskVoicePrompt={(prompt) => void sendMessage(prompt)}
+            onOpenSongStudio={() => setSongStudioOpen(true)}
+            externalSinging={songStudioOpen}
+          />
+        )}
+      </Suspense>
       <OfflineIndicator />
+
+      {profileLocked && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-md"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Unlock ELISA-VOICE Workspace"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setLockError(null);
+              try {
+                const res = await fetch(apiUrl('/api/profile-lock/verify'), {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ password: lockPasswordInput }),
+                });
+                const data = (await res.json()) as { valid?: boolean; ok?: boolean; error?: string };
+                if (res.ok && (data.valid || data.ok)) {
+                  setProfileLocked(false);
+                  setLockPasswordInput('');
+                } else {
+                  setLockError(data.error || 'Incorrect password.');
+                }
+              } catch {
+                setLockError('Unable to reach local server for unlock.');
+              }
+            }}
+            className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 text-slate-100 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/20 text-sky-400">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold">ELISA-VOICE 2.0 Locked</h2>
+                <p className="text-xs text-slate-400">Enter your local profile password to continue.</p>
+              </div>
+            </div>
+            <input
+              type="password"
+              autoFocus
+              value={lockPasswordInput}
+              onChange={(e) => setLockPasswordInput(e.target.value)}
+              placeholder="Profile password"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+            />
+            {lockError && <p className="text-xs text-red-400">{lockError}</p>}
+            <button
+              type="submit"
+              disabled={!lockPasswordInput}
+              className="w-full rounded-xl bg-sky-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+            >
+              Unlock Workspace
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

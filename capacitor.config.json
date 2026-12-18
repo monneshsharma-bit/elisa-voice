@@ -3,7 +3,6 @@
   "appName": "ELISA-VOICE",
   "webDir": "dist",
   "server": {
-    "url": "https://ais-pre-bv6os7lbuby3pfjjbnr5rg-452689178807.asia-northeast1.run.app",
     "androidScheme": "https",
     "cleartext": false
   },

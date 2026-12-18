@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Windows Software & Android APK
 
 on:
   workflow_dispatch:
@@ -6,6 +6,36 @@ on:
     branches: [ main, master ]
 
 jobs:
+  build-windows-software:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Web & Server Bundles
+        run: |
+          npm install
+          npm run build
+          npm run build:server
+
+      - name: Install Desktop Electron Dependencies & Build Windows Installer
+        working-directory: desktop
+        run: |
+          npm install
+          npm run dist:win
+
+      - name: Upload Windows Installer & Portable Software
+        uses: actions/upload-artifact@v4
+        with:
+          name: ELISA-VOICE-Windows-Software
+          path: |
+            release/*.exe
+
   build-android-apk:
     runs-on: ubuntu-latest
     steps:
@@ -28,20 +58,26 @@ jobs:
           npm install
           npm run build
 
-      - name: Initialize Capacitor Android project
+      - name: Initialize Capacitor Android project & icons
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install @capacitor/core@^7.6.11 @capacitor/cli@^7.6.11 @capacitor/android@^7.6.11
           npx cap add android
           npx cap sync android
+          node scripts/prepare-capacitor-android.mjs
 
-      - name: Build Android Debug APK
+      - name: Build Android APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Package APK into release directory
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/ELISA-VOICE-1.0.0.apk
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ELISA-VOICE-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: release/ELISA-VOICE-1.0.0.apk

@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowUpRight, Code2, FileSpreadsheet, Globe, Layers } from 'lucide-react';
 import { ElisaLogo } from './ElisaLogo';
+import { isPersonalizedUserName } from '../lib/nameExtractor';
 
 interface PromptSuggestion {
   category: string;
@@ -41,13 +42,16 @@ const SUGGESTIONS: PromptSuggestion[] = [
 ];
 
 interface WelcomeScreenProps {
+  userName?: string;
   onSelectPrompt: (prompt: string) => void;
 }
 
-export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onSelectPrompt }) => {
+export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ userName, onSelectPrompt }) => {
+  const hasName = isPersonalizedUserName(userName);
+
   return (
-    <div className="flex flex-1 flex-col items-center justify-center px-4 py-10 sm:px-8">
-      <div className="w-full max-w-3xl flex flex-col items-center text-center">
+    <div className="flex min-h-full w-full flex-col items-center px-4 py-6 sm:px-8 sm:py-8">
+      <div className="my-auto w-full max-w-3xl flex flex-col items-center text-center">
         {/* Circular ELISA Logo */}
         <div className="mb-5 rounded-full p-1.5 ring-1 ring-sky-500/20 bg-white shadow-sm dark:bg-slate-900 dark:ring-sky-400/20">
           <ElisaLogo size={68} />
@@ -66,7 +70,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onSelectPrompt }) 
           className="mt-7 font-display text-2xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-100"
           style={{ textWrap: 'balance' }}
         >
-          How can I help you today?
+          {hasName ? `Hi ${userName}, how can I help you today?` : 'How can I help you today?'}
         </h2>
 
         {/* Intelligent Prompt Suggestions Grid */}

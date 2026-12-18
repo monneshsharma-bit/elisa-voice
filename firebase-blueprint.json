@@ -1,0 +1,291 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Private owner-scoped ELISA-VOICE user profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Preferred user display name.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified owner email address (private PII).",
+          "maxLength": 254
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Verified E.164 phone number from OTP sign-in (private PII).",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "WorkspaceConversation": {
+      "title": "Workspace Conversation",
+      "description": "Cloud-synced chat thread owned by a verified ELISA-VOICE user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the conversation owner.",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "model": {
+          "type": "string",
+          "description": "Gemini model identifier used in this thread.",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "messageCount": {
+          "type": "number",
+          "description": "Number of messages stored in this conversation."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the conversation is pinned."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether the conversation is archived."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Conversation lifecycle status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "model", "messageCount", "pinned", "archived", "status", "createdAt", "updatedAt"]
+    },
+    "MediaCreationRecord": {
+      "title": "Media Creation Record",
+      "description": "Metadata record for generated images or motion reels stored in the owner library.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator.",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["image", "video", "song"],
+          "description": "Type of creative asset generated."
+        },
+        "title": {
+          "type": "string",
+          "description": "Asset title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Prompt used to generate the asset.",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["ownerId", "kind", "title", "prompt", "createdAt"]
+    },
+    "UserMemory": {
+      "title": "User Memory",
+      "description": "Approved non-secret personalization memory owned by a verified user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the memory owner.",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "category": {
+          "type": "string",
+          "enum": ["preference", "personal", "work", "instruction", "fact"],
+          "description": "Memory category."
+        },
+        "content": {
+          "type": "string",
+          "description": "Sanitized memory statement (never holds API keys or secrets).",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this memory is active in chat prompts."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "category", "content", "enabled", "createdAt", "updatedAt"]
+    },
+    "WorkspacePreference": {
+      "title": "Workspace Preference",
+      "description": "Non-secret UI, avatar, and model preferences synced across devices (API keys never synced).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark", "system"]
+        },
+        "selectedModel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "speechSpeed": {
+          "type": "number"
+        },
+        "skinTone": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "greetingPhrase": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "preferredVoiceURI": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "voiceLanguage": {
+          "type": "string",
+          "enum": ["auto", "hi-IN", "en-US"]
+        },
+        "memoryEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "theme", "selectedModel", "speechSpeed", "skinTone", "greetingPhrase", "preferredVoiceURI", "voiceLanguage", "memoryEnabled", "createdAt", "updatedAt"]
+    },
+    "ConversationMessageRecord": {
+      "title": "Conversation Message Record",
+      "description": "Synced message turn inside an owner-scoped conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "conversationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32000
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "conversationId", "role", "content", "model", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private owner-only user profile and subscription metadata."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/WorkspaceConversation" },
+      "description": "User-owned cloud-synced chat conversations."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessageRecord" },
+      "description": "Individual message turns stored under a synced conversation."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/UserMemory" },
+      "description": "User-approved personalization memories synced across Windows and Android."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/WorkspacePreference" },
+      "description": "UI, avatar, and model preferences (API keys strictly excluded)."
+    },
+    "/users/{userId}/mediaCreations/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaCreationRecord" },
+      "description": "User-owned image, video, and song creation records."
+    }
+  }
+}

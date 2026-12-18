@@ -1,0 +1,274 @@
+===============================================================
+  ELISA-VOICE - Standalone Windows Software Builder
+===============================================================
+
+[1/4] Installing core dependencies...
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+npm warn deprecated glob@11.1.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+
+added 604 packages, and audited 611 packages in 32s
+
+225 packages are looking for funding
+  run `npm fund` for details
+
+8 vulnerabilities (4 low, 4 moderate)
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js)
+npm warn install-scripts   protobufjs@7.6.6 (postinstall: node scripts/postinstall)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+[2/4] Building web interface and embedded backend server...
+
+> react-example@0.0.0 build
+> vite build
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:97:40). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.4.2 building client environment for production...
+✓ 2151 modules transformed.
+computing gzip size...
+dist/manifest.webmanifest                               0.50 kB
+dist/assets/KaTeX_Size3-Regular-CTq5MqoE.woff           4.42 kB
+dist/assets/KaTeX_Size4-Regular-Dl5lxZxV.woff2          4.92 kB
+dist/assets/KaTeX_Size2-Regular-Dy4dx90m.woff2          5.20 kB
+dist/assets/KaTeX_Size1-Regular-mCD8mA8B.woff2          5.46 kB
+dist/assets/KaTeX_Size4-Regular-BF-4gkZK.woff           5.98 kB
+dist/assets/KaTeX_Size2-Regular-oD1tc_U0.woff           6.18 kB
+dist/assets/KaTeX_Size1-Regular-C195tn64.woff           6.49 kB
+dist/index.html                                         6.86 kB │ gzip:   2.32 kB
+dist/assets/KaTeX_Caligraphic-Regular-Di6jR-x-.woff2    6.90 kB
+dist/assets/KaTeX_Caligraphic-Bold-Dq_IR9rO.woff2       6.91 kB
+dist/assets/KaTeX_Size3-Regular-DgpXs0kz.ttf            7.58 kB
+dist/assets/KaTeX_Caligraphic-Regular-CTRA-rTL.woff     7.65 kB
+dist/assets/KaTeX_Caligraphic-Bold-BEiXGLvX.woff        7.71 kB
+dist/assets/KaTeX_Script-Regular-D3wIWfF6.woff2         9.64 kB
+dist/assets/KaTeX_SansSerif-Regular-DDBCnlJ7.woff2     10.34 kB
+dist/assets/KaTeX_Size4-Regular-DWFBv043.ttf           10.36 kB
+dist/assets/KaTeX_Script-Regular-D5yQViql.woff         10.58 kB
+dist/assets/KaTeX_Fraktur-Regular-CTYiF6lA.woff2       11.31 kB
+dist/assets/KaTeX_Fraktur-Bold-CL6g_b3V.woff2          11.34 kB
+dist/assets/KaTeX_Size2-Regular-B7gKUWhC.ttf           11.50 kB
+dist/assets/KaTeX_SansSerif-Italic-C3H0VqGB.woff2      12.02 kB
+dist/assets/KaTeX_SansSerif-Bold-D1sUS0GD.woff2        12.21 kB
+dist/assets/KaTeX_Size1-Regular-Dbsnue_I.ttf           12.22 kB
+dist/assets/KaTeX_SansSerif-Regular-CS6fqUqJ.woff      12.31 kB
+dist/assets/KaTeX_Caligraphic-Regular-wX97UBjC.ttf     12.34 kB
+dist/assets/KaTeX_Caligraphic-Bold-ATXxdsX0.ttf        12.36 kB
+dist/assets/KaTeX_Fraktur-Regular-Dxdc4cR9.woff        13.20 kB
+dist/assets/KaTeX_Fraktur-Bold-BsDP51OF.woff           13.29 kB
+dist/assets/KaTeX_Typewriter-Regular-CO6r4hn1.woff2    13.56 kB
+dist/assets/KaTeX_SansSerif-Italic-DN2j7dab.woff       14.11 kB
+dist/assets/KaTeX_SansSerif-Bold-DbIhKOiC.woff         14.40 kB
+dist/assets/KaTeX_Typewriter-Regular-C0xS9mPB.woff     16.02 kB
+dist/assets/KaTeX_Math-BoldItalic-CZnvNsCZ.woff2       16.40 kB
+dist/assets/KaTeX_Math-Italic-t53AETM-.woff2           16.44 kB
+dist/assets/KaTeX_Script-Regular-C5JkGWo-.ttf          16.64 kB
+dist/assets/KaTeX_Main-BoldItalic-DxDJ3AOS.woff2       16.78 kB
+dist/assets/KaTeX_Main-Italic-NWA7e6Wa.woff2           16.98 kB
+dist/assets/KaTeX_Math-BoldItalic-iY-2wyZ7.woff        18.66 kB
+dist/assets/KaTeX_Math-Italic-DA0__PXp.woff            18.74 kB
+dist/assets/KaTeX_Main-BoldItalic-SpSLRI95.woff        19.41 kB
+dist/assets/KaTeX_SansSerif-Regular-BNo7hRIc.ttf       19.43 kB
+dist/assets/KaTeX_Fraktur-Regular-CB_wures.ttf         19.57 kB
+dist/assets/KaTeX_Fraktur-Bold-BdnERNNW.ttf            19.58 kB
+dist/assets/KaTeX_Main-Italic-BMLOBm91.woff            19.67 kB
+dist/assets/KaTeX_SansSerif-Italic-YYjJ1zSn.ttf        22.36 kB
+dist/assets/KaTeX_SansSerif-Bold-CFMepnvq.ttf          24.50 kB
+dist/assets/KaTeX_Main-Bold-Cx986IdX.woff2             25.32 kB
+dist/assets/KaTeX_Main-Regular-B22Nviop.woff2          26.27 kB
+dist/assets/KaTeX_Typewriter-Regular-D3Ib7_Hf.ttf      27.55 kB
+dist/assets/KaTeX_AMS-Regular-BQhdFMY1.woff2           28.07 kB
+dist/assets/KaTeX_Main-Bold-Jm3AIy58.woff              29.91 kB
+dist/assets/KaTeX_Main-Regular-Dr94JaBh.woff           30.77 kB
+dist/assets/KaTeX_Math-BoldItalic-B3XSjfu4.ttf         31.19 kB
+dist/assets/KaTeX_Math-Italic-flOr_0UB.ttf             31.30 kB
+dist/assets/KaTeX_Main-BoldItalic-DzxPMmG6.ttf         32.96 kB
+dist/assets/KaTeX_AMS-Regular-DMm9YOAa.woff            33.51 kB
+dist/assets/KaTeX_Main-Italic-3WenGoN9.ttf             33.58 kB
+dist/assets/KaTeX_Main-Bold-waoOVXN0.ttf               51.33 kB
+dist/assets/KaTeX_Main-Regular-ypZvNtVU.ttf            53.58 kB
+dist/assets/KaTeX_AMS-Regular-DRggAlZN.ttf             63.63 kB
+dist/assets/index-Cu36jhuU.css                         86.51 kB │ gzip:  18.30 kB
+dist/assets/workbox-window.prod.es5-Bd17z0YL.js         5.65 kB │ gzip:   2.20 kB
+dist/assets/index-5sOY4iKp.js                         971.05 kB │ gzip: 286.83 kB
+
+[plugin builtin:vite-reporter]
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 960ms
+
+PWA v2.0.0
+mode      generateSW
+precache  70 entries (3190.17 KiB)
+files generated
+  dist/sw.js
+  dist/workbox-835c8c05.js
+
+> react-example@0.0.0 build:server
+> esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs
+
+
+  dist-server\server.mjs  27.8kb
+
+Done in 50ms
+[3/4] Installing Electron desktop packager...
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated rimraf@2.6.3: Rimraf versions prior to v4 are no longer supported
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+
+added 415 packages, and audited 416 packages in 13s
+
+65 packages are looking for funding
+  run `npm fund` for details
+
+14 vulnerabilities (11 moderate, 3 high)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+npm warn install-scripts 3 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   electron@35.7.5 (postinstall: node install.js)
+npm warn install-scripts   protobufjs@7.6.6 (postinstall: node scripts/postinstall)
+npm warn install-scripts   electron-winstaller@5.4.0 (install: node ./script/select-7z-arch.js)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+[4/4] Creating Windows Setup Installer and Portable Software (.exe)...
+
+> elisa-voice-desktop@1.0.0 dist:win
+> electron-builder --win nsis portable
+
+  • electron-builder  version=26.18.0 os=10.0.19045
+  • loaded configuration  file=package.json ("build" field)
+  • writing effective config  file=C:\Users\3332\Desktop\elisa-voice\release\builder-effective-config.yaml
+  • executing @electron/rebuild  electronVersion=35.7.5 arch=x64 buildFromSource=false workspaceRoot=C:\Users\3332\Desktop\elisa-voice\desktop projectDir=./ appDir=./
+  • installing native dependencies  arch=x64
+  • completed installing native dependencies
+  • packaging       platform=win32 arch=x64 electron=35.7.5 appOutDir=C:\Users\3332\Desktop\elisa-voice\release\win-unpacked
+  • downloading     label=electron
+    [=================================================================================================] 100% | electron
+  • downloaded electron zip extracted successfully  output=C:\Users\3332\Desktop\elisa-voice\release\win-unpacked
+  • asar usage is disabled — this is strongly not recommended  solution=enable asar and use asarUnpack to unpack files that must be externally available
+  • searching for node modules  pm=npm searchDir=C:\Users\3332\Desktop\elisa-voice\desktop
+  • duplicate dependency references  dependencies=["fetch-blob@3.2.0","gaxios@7.3.1","ecdsa-sig-formatter@1.0.11","http-errors@2.0.1","on-finished@2.4.2","qs@6.16.2","http-errors@2.0.1","iconv-lite@0.4.24","type-is@1.6.18","on-finished@2.4.2","get-intrinsic@1.3.0","call-bind-apply-helpers@1.0.2","call-bind-apply-helpers@1.0.2","es-object-atoms@1.1.2","call-bound@1.0.4","get-intrinsic@1.3.0","side-channel-map@1.0.1","http-errors@2.0.1","on-finished@2.4.2","send@0.19.2","mime-types@2.1.35"]
+  • asar usage is disabled — this is strongly not recommended  solution=enable asar and use asarUnpack to unpack files that must be externally available
+  • no code signing certificate configured, signing is skipped  path=C:\Users\3332\Desktop\elisa-voice\release\win-unpacked\ELISA-VOICE.exe
+  • building        target=nsis file=C:\Users\3332\Desktop\elisa-voice\release\ELISA-VOICE-1.0.0-Setup.exe archs=x64 oneClick=false perMachine=false
+  • no code signing certificate configured, signing is skipped  path=C:\Users\3332\AppData\Local\Temp\t-zR3aYO\elevate-staging-1\resources\elevate.exe
+  ⨯ C:\Users\3332\AppData\Local\electron-builder\Cache\nsis-3.0.4.1\nsis-3.0.4.1-1mx3n\Bin\makensis.exe process failed ERR_ELECTRON_BUILDER_CANNOT_EXECUTE
+Exit code:
+1
+Output:
+Command line defined: "APP_ID=com.elisavoice.desktop"
+Command line defined: "APP_GUID=c2840158-1c1d-5a39-beab-02504091118d"
+Command line defined: "UNINSTALL_APP_KEY=c2840158-1c1d-5a39-beab-02504091118d"
+Command line defined: "PRODUCT_NAME=ELISA-VOICE"
+Command line defined: "PRODUCT_FILENAME=ELISA-VOICE"
+Command line defined: "APP_FILENAME=ELISA-VOICE"
+Command line defined: "APP_DESCRIPTION=ELISA-VOICE � One Platform. Unlimited Intelligence. Standalone Desktop Software."
+Command line defined: "VERSION=1.0.0"
+Command line defined: "PROJECT_DIR=C:\Users\3332\Desktop\elisa-voice\desktop"
+Command line defined: "BUILD_RESOURCES_DIR=C:\Users\3332\Desktop\elisa-voice\desktop\build"
+Command line defined: "APP_PACKAGE_NAME=elisa-voice-desktop"
+Command line defined: "MUI_ICON=C:\Users\3332\Desktop\elisa-voice\desktop\assets\icon.ico"
+Command line defined: "MUI_UNICON=C:\Users\3332\Desktop\elisa-voice\desktop\assets\icon.ico"
+Command line defined: "APP_64=C:\Users\3332\Desktop\elisa-voice\release\elisa-voice-desktop-1.0.0-x64.nsis.7z"
+Command line defined: "APP_64_NAME=elisa-voice-desktop-1.0.0-x64.nsis.7z"
+Command line defined: "APP_64_HASH=D63DD3C4DF2CF2C4164EAADD94D0B0DE4637F6B09153C91C3C344C6A694297E418269D4065E50A4D1DD088953297090438481DD6D589E679877C2DE53287F672"
+Command line defined: "APP_64_UNPACKED_SIZE=322092"
+Command line defined: "COMPANY_NAME=ELISA-VOICE"
+Command line defined: "APP_INSTALLER_STORE_FILE=elisa-voice-desktop-updater\installer.exe"
+Command line defined: "COMPRESSION_METHOD=7z"
+Command line defined: "MULTIUSER_INSTALLMODE_ALLOW_ELEVATION"
+Command line defined: "INSTALL_MODE_PER_ALL_USERS_REQUIRED"
+Command line defined: "allowToChangeInstallationDirectory"
+Command line defined: "SHORTCUT_NAME=ELISA-VOICE"
+Command line defined: "UNINSTALL_DISPLAY_NAME=ELISA-VOICE 1.0.0"
+Command line defined: "MUI_WELCOMEFINISHPAGE_BITMAP=C:\Users\3332\Desktop\elisa-voice\desktop\assets\sidebar.bmp"
+Command line defined: "MUI_HEADERIMAGE"
+Command line defined: "MUI_HEADERIMAGE_RIGHT"
+Command line defined: "MUI_HEADERIMAGE_BITMAP=C:\Users\3332\Desktop\elisa-voice\desktop\assets\header.bmp"
+Command line defined: "UNINSTALLER_ICON=C:\Users\3332\Desktop\elisa-voice\desktop\assets\icon.ico"
+Command line defined: "MUI_UNWELCOMEFINISHPAGE_BITMAP=C:\Users\3332\Desktop\elisa-voice\desktop\assets\sidebar.bmp"
+Command line defined: "ESTIMATED_SIZE=322091"
+Command line defined: "COMPRESS=auto"
+Command line defined: "BUILD_UNINSTALLER"
+Command line defined: "UNINSTALLER_OUT_FILE=C:\Users\3332\Desktop\elisa-voice\release\ELISA-VOICE-1.0.0-Setup.__uninstaller.exe"
+Processing config: C:\Users\3332\AppData\Local\electron-builder\Cache\nsis-3.0.4.1\nsis-3.0.4.1-1mx3n\nsisconf.nsh
+Processing script file: "<stdin>" (UTF8)
+
+Processed 1 file, 10 command line commands, writing output (x86-unicode):
+warning 6010: install function "ElisaApplyDarkTheme" not referenced - zeroing code (0-31) out
+
+
+Note: you may have one or two (large) stale temporary file(s) left in your temporary directory (Generally this only happens on Windows 9x).
+
+Error output:
+Error: warning treated as error
+  failedTask=build stackTrace=Error: C:\Users\3332\AppData\Local\electron-builder\Cache\nsis-3.0.4.1\nsis-3.0.4.1-1mx3n\Bin\makensis.exe process failed ERR_ELECTRON_BUILDER_CANNOT_EXECUTE
+Exit code:
+1
+Output:
+Command line defined: "APP_ID=com.elisavoice.desktop"
+Command line defined: "APP_GUID=c2840158-1c1d-5a39-beab-02504091118d"
+Command line defined: "UNINSTALL_APP_KEY=c2840158-1c1d-5a39-beab-02504091118d"
+Command line defined: "PRODUCT_NAME=ELISA-VOICE"
+Command line defined: "PRODUCT_FILENAME=ELISA-VOICE"
+Command line defined: "APP_FILENAME=ELISA-VOICE"
+Command line defined: "APP_DESCRIPTION=ELISA-VOICE � One Platform. Unlimited Intelligence. Standalone Desktop Software."
+Command line defined: "VERSION=1.0.0"
+Command line defined: "PROJECT_DIR=C:\Users\3332\Desktop\elisa-voice\desktop"
+Command line defined: "BUILD_RESOURCES_DIR=C:\Users\3332\Desktop\elisa-voice\desktop\build"
+Command line defined: "APP_PACKAGE_NAME=elisa-voice-desktop"
+Command line defined: "MUI_ICON=C:\Users\3332\Desktop\elisa-voice\desktop\assets\icon.ico"
+Command line defined: "MUI_UNICON=C:\Users\3332\Desktop\elisa-voice\desktop\assets\icon.ico"
+Command line defined: "APP_64=C:\Users\3332\Desktop\elisa-voice\release\elisa-voice-desktop-1.0.0-x64.nsis.7z"
+Command line defined: "APP_64_NAME=elisa-voice-desktop-1.0.0-x64.nsis.7z"
+Command line defined: "APP_64_HASH=D63DD3C4DF2CF2C4164EAADD94D0B0DE4637F6B09153C91C3C344C6A694297E418269D4065E50A4D1DD088953297090438481DD6D589E679877C2DE53287F672"
+Command line defined: "APP_64_UNPACKED_SIZE=322092"
+Command line defined: "COMPANY_NAME=ELISA-VOICE"
+Command line defined: "APP_INSTALLER_STORE_FILE=elisa-voice-desktop-updater\installer.exe"
+Command line defined: "COMPRESSION_METHOD=7z"
+Command line defined: "MULTIUSER_INSTALLMODE_ALLOW_ELEVATION"
+Command line defined: "INSTALL_MODE_PER_ALL_USERS_REQUIRED"
+Command line defined: "allowToChangeInstallationDirectory"
+Command line defined: "SHORTCUT_NAME=ELISA-VOICE"
+Command line defined: "UNINSTALL_DISPLAY_NAME=ELISA-VOICE 1.0.0"
+Command line defined: "MUI_WELCOMEFINISHPAGE_BITMAP=C:\Users\3332\Desktop\elisa-voice\desktop\assets\sidebar.bmp"
+Command line defined: "MUI_HEADERIMAGE"
+Command line defined: "MUI_HEADERIMAGE_RIGHT"
+Command line defined: "MUI_HEADERIMAGE_BITMAP=C:\Users\3332\Desktop\elisa-voice\desktop\assets\header.bmp"
+Command line defined: "UNINSTALLER_ICON=C:\Users\3332\Desktop\elisa-voice\desktop\assets\icon.ico"
+Command line defined: "MUI_UNWELCOMEFINISHPAGE_BITMAP=C:\Users\3332\Desktop\elisa-voice\desktop\assets\sidebar.bmp"
+Command line defined: "ESTIMATED_SIZE=322091"
+Command line defined: "COMPRESS=auto"
+Command line defined: "BUILD_UNINSTALLER"
+Command line defined: "UNINSTALLER_OUT_FILE=C:\Users\3332\Desktop\elisa-voice\release\ELISA-VOICE-1.0.0-Setup.__uninstaller.exe"
+Processing config: C:\Users\3332\AppData\Local\electron-builder\Cache\nsis-3.0.4.1\nsis-3.0.4.1-1mx3n\nsisconf.nsh
+Processing script file: "<stdin>" (UTF8)
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               Processed 1 file, 10 command line commands, writing output (x86-unicode):
+warning 6010: install function "ElisaApplyDarkTheme" not referenced - zeroing code (0-31) out
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               Note: you may have one or two (large) stale temporary file(s) left in your temporary directory (Generally this only happens on Windows 9x).
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               Error output:
+Error: warning treated as error
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   at ChildProcess.<anonymous> (C:\Users\3332\Desktop\elisa-voice\desktop\node_modules\builder-util\src\util.ts:313:16)
+    at ChildProcess.wrapper (node:events:639:12)
+    at ChildProcess.emit (node:events:514:20)
+    at ChildProcess.cp.emit (C:\Users\3332\Desktop\elisa-voice\desktop\node_modules\cross-spawn\lib\enoent.js:34:29)
+    at maybeClose (node:internal/child_process:1156:16)
+    at Process.ChildProcess._handle.onexit (node:internal/child_process:334:5)
+[ERROR] Windows installer build failed.
+Press any key to continue . . .
