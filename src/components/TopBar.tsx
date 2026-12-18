@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   Download,
+  Languages,
   LogIn,
   Menu,
   Mic,
@@ -10,8 +11,6 @@ import {
   PanelLeftOpen,
   Pin,
   PinOff,
-  Save,
-  Share2,
   Sun,
   User,
 } from 'lucide-react';
@@ -29,9 +28,6 @@ interface TopBarProps {
   activeConversation: Conversation | null;
   onTogglePin: (id: string) => void;
   onExportMarkdown: (conv: Conversation) => void;
-  onSaveWorkspace: () => void;
-  saveStatus: 'idle' | 'saving' | 'saved' | 'error';
-  onOpenShare: () => void;
   onNewChat: () => void;
   resolvedDark: boolean;
   onToggleTheme: () => void;
@@ -43,6 +39,13 @@ interface TopBarProps {
   onToggleVoiceAvatar: () => void;
 }
 
+const LANGUAGE_OPTIONS: Array<{ id: WorkspaceLanguage; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'en', label: 'English' },
+  { id: 'hi', label: 'हिंदी' },
+  { id: 'hinglish', label: 'Hinglish' },
+];
+
 export const TopBar: React.FC<TopBarProps> = ({
   sidebarOpen,
   onOpenSidebar,
@@ -53,9 +56,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeConversation,
   onTogglePin,
   onExportMarkdown,
-  onSaveWorkspace,
-  saveStatus,
-  onOpenShare,
   onNewChat,
   resolvedDark,
   onToggleTheme,
@@ -67,12 +67,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleVoiceAvatar,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [langOpen, setLangOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const langMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setDropdownOpen(false);
+      }
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+        setLangOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -84,14 +89,14 @@ export const TopBar: React.FC<TopBarProps> = ({
     .find((m) => m.id === selectedModel);
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/80 px-3 sm:px-5 backdrop-blur-xs dark:border-slate-800/80 dark:bg-[#0B1120]/90">
-      {/* Left: Sidebar Toggle + Model Selector */}
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-visible">
+    <header className="relative z-30 flex h-14 w-full shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-2.5 sm:px-4 backdrop-blur-xs dark:border-slate-800/80 dark:bg-[#0B1120]/95">
+      {/* Left: Sidebar Toggle + Brand + Model Selector */}
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Open menu"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 md:hidden dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 md:hidden dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
         >
           <Menu className="h-5 w-5" />
         </button>
@@ -111,20 +116,22 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={onNewChat}
-          className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors shrink-0"
+          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-1 py-1 text-left hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors ${
+            sidebarOpen ? 'md:hidden' : ''
+          }`}
           title="ELISA-VOICE — New chat"
         >
           <ElisaLogo size={24} />
-          <span className="hidden sm:inline font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap">
+          <span className="hidden lg:inline font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap">
             ELISA-VOICE
           </span>
         </button>
 
-        <div className="relative min-w-0" ref={menuRef}>
+        <div className="relative min-w-0 max-w-[140px] sm:max-w-[205px]" ref={menuRef}>
           <button
             type="button"
             onClick={() => setDropdownOpen((o) => !o)}
-            className="flex min-w-0 max-w-[160px] sm:max-w-[225px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-900 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="flex w-full min-w-0 items-center justify-between gap-1 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-900 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             <span className="font-display font-semibold truncate">
               {currentModelInfo?.label ?? 'Gemini 3.5 Flash Lite'}
@@ -182,63 +189,62 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Language, 3D Live Voice, Save, Install App, Actions & Theme */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        <select
-          value={workspaceLanguage}
-          onChange={(e) => onChangeLanguage(e.target.value as WorkspaceLanguage)}
-          aria-label="Conversation language"
-          title="Select chat & voice language (Auto / English / Hindi / Hinglish)"
-          className="h-9 rounded-lg border border-slate-200 bg-slate-50/90 px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus:border-sky-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-        >
-          <option value="auto">Auto Lang</option>
-          <option value="en">English</option>
-          <option value="hi">हिंदी</option>
-          <option value="hinglish">Hinglish</option>
-        </select>
+      {/* Right: Single-line Language Icon, 3D Voice, Install App, Actions, Account Email & Theme */}
+      <div className="flex shrink-0 flex-nowrap items-center gap-1 sm:gap-1.5">
+        <div className="relative" ref={langMenuRef}>
+          <button
+            type="button"
+            onClick={() => setLangOpen((o) => !o)}
+            aria-label="Select conversation language"
+            title={`Language: ${LANGUAGE_OPTIONS.find((l) => l.id === workspaceLanguage)?.label ?? 'Auto'}`}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50/90 text-slate-700 hover:bg-slate-100 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors"
+          >
+            <Languages className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+          </button>
+
+          {langOpen && (
+            <div className="absolute right-0 top-full z-40 mt-2 w-36 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-800 dark:bg-slate-900">
+              {LANGUAGE_OPTIONS.map((opt) => {
+                const active = opt.id === workspaceLanguage;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      onChangeLanguage(opt.id);
+                      setLangOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                        : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    {active && <Check className="h-3.5 w-3.5" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
           onClick={onToggleVoiceAvatar}
           aria-pressed={voiceAvatarOpen}
           title="Open ELISA 3D Live Voice & Song Companion"
-          className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+          className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
             voiceAvatarOpen
               ? 'border-sky-500 bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
           }`}
         >
-          <Mic className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">3D Voice</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onSaveWorkspace}
-          title="Save workspace to server"
-          className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
-        >
-          <Save className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">
-            {saveStatus === 'saving'
-              ? 'Saving...'
-              : saveStatus === 'saved'
-                ? 'Saved'
-                : 'Save'}
-          </span>
+          <Mic className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden xl:inline">3D Voice</span>
         </button>
 
         <PWAInstallButton />
-
-        <button
-          type="button"
-          onClick={onOpenShare}
-          title="Share public website or conversation"
-          className="flex h-9 items-center gap-1.5 rounded-lg bg-sky-600/10 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-600/20 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 transition-colors whitespace-nowrap"
-        >
-          <Share2 className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Share</span>
-        </button>
 
         {activeConversation && (
           <>
@@ -247,7 +253,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={() => onTogglePin(activeConversation.id)}
               title={activeConversation.pinned ? 'Unpin conversation' : 'Pin conversation'}
               aria-label={activeConversation.pinned ? 'Unpin conversation' : 'Pin conversation'}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
+              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
             >
               {activeConversation.pinned ? (
                 <PinOff className="h-4 w-4 text-amber-500 dark:text-yellow-400" />
@@ -260,10 +266,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={() => onExportMarkdown(activeConversation)}
               title="Export conversation as Markdown"
               aria-label="Export conversation"
-              className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
+              className="hidden lg:flex h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
             >
               <Download className="h-4 w-4" />
-              <span className="hidden md:inline">Export</span>
             </button>
           </>
         )}
@@ -283,7 +288,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             {firebaseLabel ? (
               <>
                 <User className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden md:inline max-w-[130px] truncate">{firebaseLabel}</span>
+                <span className="max-w-[110px] sm:max-w-[165px] truncate">{firebaseLabel}</span>
               </>
             ) : (
               <>
@@ -299,7 +304,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onToggleTheme}
           title={resolvedDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           aria-label={resolvedDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-yellow-300 transition-colors"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-yellow-300 transition-colors"
         >
           {resolvedDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>

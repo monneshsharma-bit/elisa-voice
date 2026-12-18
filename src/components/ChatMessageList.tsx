@@ -6,7 +6,9 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  Film,
   Globe,
+  Music,
   Pencil,
   RefreshCw,
   Square,
@@ -85,8 +87,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-      <div className="mx-auto max-w-3xl space-y-6 pb-6">
+    <div className="flex-1 overflow-y-auto px-3 py-6 sm:px-5">
+      <div className="mx-auto max-w-5xl space-y-6 pb-6">
         {messages.map((msg, index) => {
           const isLastMessage = index === messages.length - 1;
           const isCurrentlyStreaming = isStreaming && isLastMessage && msg.role === 'assistant';
@@ -147,8 +149,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                                 key={att.id}
                                 className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
                               >
-                                <FileText className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                                <span className="max-w-[160px] truncate">{att.name}</span>
+                                {att.mimeType.startsWith('audio/') ? (
+                                  <Music className="h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" />
+                                ) : att.mimeType.startsWith('video/') ? (
+                                  <Film className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                                ) : (
+                                  <FileText className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                                )}
+                                <span className="max-w-[180px] truncate">{att.name}</span>
                               </div>
                             )
                           )}

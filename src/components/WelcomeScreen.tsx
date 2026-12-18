@@ -51,7 +51,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ userName, onSelect
 
   return (
     <div className="flex min-h-full w-full flex-col items-center px-4 py-6 sm:px-8 sm:py-8">
-      <div className="my-auto w-full max-w-3xl flex flex-col items-center text-center">
+      <div className="my-auto w-full max-w-4xl flex flex-col items-center text-center">
         {/* Circular ELISA Logo */}
         <div className="mb-5 rounded-full p-1.5 ring-1 ring-sky-500/20 bg-white shadow-sm dark:bg-slate-900 dark:ring-sky-400/20">
           <ElisaLogo size={68} />

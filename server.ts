@@ -415,7 +415,7 @@ async function startServer() {
     }
     next();
   });
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', service: 'elisa-voice', timestamp: Date.now() });
@@ -1347,8 +1347,30 @@ async function startServer() {
       > = [];
 
       if (Array.isArray(msg.attachments)) {
-        for (const att of msg.attachments.slice(0, 5)) {
-          if (att.isImage && typeof att.content === 'string' && att.mimeType.startsWith('image/')) {
+        for (const att of msg.attachments.slice(0, 6)) {
+          if (typeof att.content === 'string' && att.content.startsWith('data:')) {
+            const commaIdx = att.content.indexOf(',');
+            const header = commaIdx >= 0 ? att.content.slice(5, commaIdx) : '';
+            const mimeFromHeader = header.split(';')[0]?.trim();
+            const resolvedMime = (mimeFromHeader || att.mimeType || '').toLowerCase();
+            const base64 = commaIdx >= 0 ? att.content.slice(commaIdx + 1) : '';
+            const supportsInline =
+              resolvedMime.startsWith('image/') ||
+              resolvedMime.startsWith('audio/') ||
+              resolvedMime.startsWith('video/') ||
+              resolvedMime === 'application/pdf';
+            if (base64 && supportsInline) {
+              parts.push({
+                inlineData: {
+                  mimeType: resolvedMime,
+                  data: base64,
+                },
+              });
+              parts.push({
+                text: `[Attached media/file: ${att.name} (${resolvedMime})]`,
+              });
+            }
+          } else if (att.isImage && typeof att.content === 'string' && att.mimeType.startsWith('image/')) {
             const base64 = att.content.includes(',') ? att.content.split(',')[1] : att.content;
             if (base64) {
               parts.push({
@@ -1358,9 +1380,9 @@ async function startServer() {
                 },
               });
             }
-          } else if (!att.isImage && typeof att.content === 'string') {
+          } else if (!att.isImage && typeof att.content === 'string' && att.content.trim()) {
             parts.push({
-              text: `[Attached file: ${att.name}]\n\`\`\`\n${att.content.slice(0, 30000)}\n\`\`\``,
+              text: `[Attached document: ${att.name}]\n\`\`\`\n${att.content.slice(0, 45000)}\n\`\`\`\nPlease answer accurately based on the contents of this attached file and the user's message.`,
             });
           }
         }
@@ -1368,7 +1390,11 @@ async function startServer() {
 
       if (typeof msg.content === 'string' && msg.content.trim().length > 0) {
         parts.push({ text: msg.content });
-      } else if (parts.length === 0) {
+      } else if (parts.length > 0) {
+        parts.push({
+          text: 'Please analyze the attached file(s) and explain clearly.',
+        });
+      } else {
         parts.push({ text: ' ' });
       }
 

@@ -32,9 +32,11 @@ import { TopBar } from './components/TopBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { ChatMessageList } from './components/ChatMessageList';
 import { Composer } from './components/Composer';
+import { ElisaWakeOrb } from './components/ElisaWakeOrb';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import {
+  FALLBACK_PUBLIC_URL,
   apiUrl,
   detectNameInChatMessage,
   isPersonalizedUserName,
@@ -200,11 +202,19 @@ function loadConversations(): Conversation[] {
   }
 }
 
+function sanitizeUserProfile(profile: UserProfile): UserProfile {
+  const cleanName = (profile.name ?? '').trim();
+  if (!cleanName || cleanName.toLowerCase() === 'pooja') {
+    return { ...profile, name: DEFAULT_PROFILE.name };
+  }
+  return profile;
+}
+
 function loadProfile(): UserProfile {
   try {
     const raw = localStorage.getItem(PROFILE_KEY);
     if (!raw) return DEFAULT_PROFILE;
-    return { ...DEFAULT_PROFILE, ...JSON.parse(raw) };
+    return sanitizeUserProfile({ ...DEFAULT_PROFILE, ...JSON.parse(raw) });
   } catch {
     return DEFAULT_PROFILE;
   }
@@ -294,7 +304,6 @@ function WorkspaceApp() {
     loadJsonState<boolean>('elisa-memory-enabled-v1', true)
   );
   const [pendingMemory, setPendingMemory] = useState<PendingMemorySuggestion | null>(null);
-  const [cloudDocConsent, setCloudDocConsent] = useState<boolean>(false);
 
   const [profileLocked, setProfileLocked] = useState<boolean>(false);
   const [lockPasswordInput, setLockPasswordInput] = useState<string>('');
@@ -452,7 +461,12 @@ function WorkspaceApp() {
       const verified = Boolean(user && user.emailVerified);
       setFirebaseUid(verified && user ? user.uid : null);
       setFirebaseUserEmail(verified && user ? user.email ?? null : null);
-      if (verified && user?.displayName && !isPersonalizedUserName(userProfile.name)) {
+      if (
+        verified &&
+        user?.displayName &&
+        user.displayName.trim().toLowerCase() !== 'pooja' &&
+        !isPersonalizedUserName(userProfile.name)
+      ) {
         setUserProfile((prev) => ({ ...prev, name: user.displayName || prev.name }));
       }
     });
@@ -503,7 +517,9 @@ function WorkspaceApp() {
             setConversations(data.conversations);
           }
           if (data.userProfile) {
-            setUserProfile((prev) => ({ ...prev, ...data.userProfile }));
+            setUserProfile((prev) =>
+              sanitizeUserProfile({ ...prev, ...data.userProfile })
+            );
           }
           if (
             Array.isArray(data.libraryVisuals) &&
@@ -753,38 +769,60 @@ function WorkspaceApp() {
 
       try {
         const appCheckHeaders = await getAppCheckHeader();
-        const response = await fetch(apiUrl('/api/chat'), {
+        const requestPayload = JSON.stringify({
+          model: normalizedModel,
+          language: workspaceLanguage,
+          webSearch: pluginSettings.webSearch,
+          urlContext: pluginSettings.urlContext,
+          userName: isPersonalizedUserName(userProfile.name) ? userProfile.name : undefined,
+          systemInstruction: userProfile.customInstruction || undefined,
+          memories: memoryEnabled
+            ? memories
+                .filter((m) => m.enabled)
+                .slice(0, 20)
+                .map((m) => ({ category: m.category, content: m.content }))
+            : undefined,
+          messages: historyForApi.map((m) => ({
+            role: m.role,
+            content: m.content,
+            attachments: m.attachments?.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              content: a.content,
+              isImage: a.isImage,
+            })),
+          })),
+        });
+
+        const primaryUrl = apiUrl('/api/chat');
+        const fallbackUrl = `${FALLBACK_PUBLIC_URL}/api/chat`;
+        let response = await fetch(primaryUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...appCheckHeaders,
           },
           signal: controller.signal,
-          body: JSON.stringify({
-            model: normalizedModel,
-            language: workspaceLanguage,
-            webSearch: pluginSettings.webSearch,
-            urlContext: pluginSettings.urlContext,
-            userName: isPersonalizedUserName(userProfile.name) ? userProfile.name : undefined,
-            systemInstruction: userProfile.customInstruction || undefined,
-            memories: memoryEnabled
-              ? memories
-                  .filter((m) => m.enabled)
-                  .slice(0, 20)
-                  .map((m) => ({ category: m.category, content: m.content }))
-              : undefined,
-            messages: historyForApi.map((m) => ({
-              role: m.role,
-              content: m.content,
-              attachments: m.attachments?.map((a) => ({
-                name: a.name,
-                mimeType: a.mimeType,
-                content: a.content,
-                isImage: a.isImage,
-              })),
-            })),
-          }),
+          body: requestPayload,
         });
+
+        if (
+          response.status === 404 &&
+          !(response.headers.get('content-type') || '').includes('application/json') &&
+          typeof window !== 'undefined' &&
+          window.location.origin !== FALLBACK_PUBLIC_URL &&
+          !primaryUrl.startsWith(FALLBACK_PUBLIC_URL)
+        ) {
+          response = await fetch(fallbackUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...appCheckHeaders,
+            },
+            signal: controller.signal,
+            body: requestPayload,
+          });
+        }
 
         if (!response.ok) {
           let errorText = `Request failed (${response.status})`;
@@ -795,7 +833,7 @@ function WorkspaceApp() {
               if (errJson.error) errorText = errJson.error;
             } else if (response.status === 404) {
               errorText =
-                'Server endpoint unavailable (404). Make sure the live ELISA-VOICE app is published or open the live web URL in Mobile Chrome.';
+                'Chat server endpoint is temporarily unreachable. Refresh the page and try again.';
             }
           } catch {
             // Use default status message
@@ -914,9 +952,9 @@ function WorkspaceApp() {
   );
 
   const sendMessage = useCallback(
-    async (overridePrompt?: string) => {
+    async (overridePrompt?: string, includeAttachments = false) => {
       const text = (overridePrompt ?? composerValue).trim();
-      const currentAttachments = overridePrompt ? [] : attachments;
+      const currentAttachments = overridePrompt && !includeAttachments ? [] : attachments;
       if (!text && currentAttachments.length === 0) return;
       if (isStreaming) return;
 
@@ -992,7 +1030,7 @@ function WorkspaceApp() {
         );
       }
 
-      if (!overridePrompt) {
+      if (!overridePrompt || includeAttachments) {
         setComposerValue('');
         setAttachments([]);
       }
@@ -1315,9 +1353,6 @@ function WorkspaceApp() {
             )
           }
           onExportMarkdown={handleExportMarkdown}
-          onSaveWorkspace={() => void saveWorkspaceToServer(conversations, userProfile)}
-          saveStatus={saveStatus}
-          onOpenShare={() => setShareOpen(true)}
           onNewChat={() => {
             setActiveSection('chat');
             handleNewChat();
@@ -1563,6 +1598,13 @@ function WorkspaceApp() {
                 </div>
               )}
 
+              <ElisaWakeOrb
+                workspaceLanguage={workspaceLanguage}
+                paused={isStreaming || voiceAvatarOpen}
+                onTranscriptToBox={(spoken) => setComposerValue(spoken)}
+                onSubmitQuestion={(spoken) => void sendMessage(spoken, true)}
+              />
+
               <Composer
                 value={composerValue}
                 onChange={setComposerValue}
@@ -1575,9 +1617,7 @@ function WorkspaceApp() {
                 onStop={handleStop}
                 isStreaming={isStreaming}
                 voiceDictationEnabled={pluginSettings.voiceDictation}
-                selectedModel={selectedModel}
-                cloudDocConsent={cloudDocConsent}
-                onToggleCloudDocConsent={setCloudDocConsent}
+                onOpenShare={() => setShareOpen(true)}
                 onOpenLegal={(tab) => setLegalTab(tab)}
               />
             </>

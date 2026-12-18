@@ -9,7 +9,12 @@ if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
 
 export const DOCUMENT_EXTENSIONS = new Set([
   'pdf',
+  'doc',
   'docx',
+  'rtf',
+  'odt',
+  'ppt',
+  'pptx',
   'xlsx',
   'xls',
   'csv',
@@ -22,6 +27,15 @@ export const DOCUMENT_EXTENSIONS = new Set([
   'js',
   'jsx',
   'py',
+  'java',
+  'c',
+  'cpp',
+  'cs',
+  'go',
+  'rs',
+  'php',
+  'sh',
+  'bat',
   'html',
   'css',
   'sql',
@@ -29,6 +43,8 @@ export const DOCUMENT_EXTENSIONS = new Set([
   'yml',
   'xml',
   'log',
+  'ini',
+  'env',
 ]);
 
 export interface ParsedDocumentResult {
@@ -39,6 +55,7 @@ export interface ParsedDocumentResult {
   content: string;
   summaryMeta: string;
   warnings: string[];
+  isScannedPdf?: boolean;
 }
 
 export function base64ToUint8Array(base64: string): Uint8Array {
@@ -254,6 +271,7 @@ export async function parsePdfBuffer(buffer: ArrayBuffer): Promise<{
   text: string;
   pageCount: number;
   warnings: string[];
+  isScannedPdf: boolean;
 }> {
   const warnings: string[] = [];
   let doc;
@@ -302,13 +320,11 @@ export async function parsePdfBuffer(buffer: ArrayBuffer): Promise<{
   }
 
   if (pageChunks.length === 0) {
-    warnings.push(
-      'No selectable text found inside this PDF (it may contain scanned images only). Try sharing screenshots of key pages.'
-    );
     return {
-      text: '[PDF contained 0 selectable text characters — scanned or image-only PDF]',
+      text: '[PDF contained 0 selectable text characters — sending PDF binary directly to Gemini multimodal]',
       pageCount: totalPages,
       warnings,
+      isScannedPdf: true,
     };
   }
 
@@ -316,6 +332,7 @@ export async function parsePdfBuffer(buffer: ArrayBuffer): Promise<{
     text: pageChunks.join('\n\n'),
     pageCount: totalPages,
     warnings,
+    isScannedPdf: false,
   };
 }
 
@@ -396,6 +413,102 @@ export function parseLegacyXlsBuffer(buffer: ArrayBuffer): {
   };
 }
 
+export async function parseZipOfficeText(
+  buffer: ArrayBuffer,
+  ext: string
+): Promise<{ text: string; summaryMeta: string; warnings: string[] }> {
+  const zip = await JSZip.loadAsync(buffer);
+  const paths = Object.keys(zip.files).sort();
+
+  if (ext === 'pptx') {
+    const slidePaths = paths.filter((p) => /^ppt\/slides\/slide\d+\.xml$/i.test(p));
+    slidePaths.sort((a, b) => {
+      const na = parseInt(a.match(/slide(\d+)\.xml/i)?.[1] ?? '0', 10);
+      const nb = parseInt(b.match(/slide(\d+)\.xml/i)?.[1] ?? '0', 10);
+      return na - nb;
+    });
+    const slides: string[] = [];
+    for (let i = 0; i < Math.min(slidePaths.length, 60); i++) {
+      const xml = await zip.file(slidePaths[i])?.async('text');
+      if (!xml) continue;
+      const texts = Array.from(xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)).map((m) =>
+        decodeXmlEntities(m[1]).trim()
+      );
+      const clean = texts.filter(Boolean).join(' ');
+      if (clean) slides.push(`--- Slide ${i + 1} ---\n${clean}`);
+    }
+    return {
+      text: slides.join('\n\n') || '[Empty PowerPoint presentation]',
+      summaryMeta: `PowerPoint · ${slidePaths.length} slide${slidePaths.length === 1 ? '' : 's'}`,
+      warnings: [],
+    };
+  }
+
+  if (ext === 'odt') {
+    const xml = (await zip.file('content.xml')?.async('text')) ?? '';
+    const clean = decodeXmlEntities(xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+    return {
+      text: clean || '[Empty ODT document]',
+      summaryMeta: 'OpenDocument ODT',
+      warnings: [],
+    };
+  }
+
+  return { text: '', summaryMeta: ext.toUpperCase(), warnings: [] };
+}
+
+export function parseLegacyDocBuffer(buffer: ArrayBuffer): {
+  text: string;
+  warnings: string[];
+} {
+  const bytes = new Uint8Array(buffer);
+  const headText = new TextDecoder('utf-8', { fatal: false }).decode(bytes.slice(0, 512));
+  if (/^\s*\{\\rtf/i.test(headText)) {
+    const raw = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    const stripped = raw
+      .replace(/\\par[d]?\b/gi, '\n')
+      .replace(/\\tab\b/gi, '\t')
+      .replace(/\\[a-z]+-?\d* ?/gi, '')
+      .replace(/[{}]/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return { text: stripped.slice(0, 60000), warnings: [] };
+  }
+
+  if (/^\s*(<html|<body|<!doctype|<\?xml)/i.test(headText)) {
+    const stripped = new TextDecoder('utf-8', { fatal: false })
+      .decode(bytes)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { text: stripped.slice(0, 60000), warnings: [] };
+  }
+
+  // Recover readable ASCII / UTF-16LE spans from legacy binary .doc/.ppt
+  const asciiSpans =
+    new TextDecoder('latin1')
+      .decode(bytes)
+      .match(/[A-Za-z0-9.,:;!?'"%/()\-_@#&\s]{6,}/g) ?? [];
+  const cleaned = asciiSpans
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(
+      (s) =>
+        s.length >= 6 &&
+        !/^(Root Entry|WordDocument|SummaryInformation|DocumentSummaryInformation|Microsoft Word)$/i.test(
+          s
+        )
+    )
+    .slice(0, 600)
+    .join('\n');
+
+  return {
+    text: cleaned || '[Binary .doc file attached — minimal readable text extracted]',
+    warnings: cleaned
+      ? []
+      : ['Binary .doc contained limited plain text. Save as .docx or .pdf for full formatting.'],
+  };
+}
+
 export async function parseDocumentBytes(params: {
   name: string;
   mimeType: string;
@@ -419,6 +532,7 @@ export async function parseDocumentBytes(params: {
       content: parsed.text.slice(0, 60000),
       summaryMeta: `PDF · ${parsed.pageCount} page${parsed.pageCount === 1 ? '' : 's'}`,
       warnings: parsed.warnings,
+      isScannedPdf: parsed.isScannedPdf,
     };
   }
 
@@ -431,6 +545,32 @@ export async function parseDocumentBytes(params: {
       mimeType: mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       content: parsed.text.slice(0, 60000),
       summaryMeta: `Word DOCX · ${Math.max(1, Math.round(parsed.text.length / 1000))}k chars`,
+      warnings: parsed.warnings,
+    };
+  }
+
+  if (ext === 'doc' || ext === 'rtf' || ext === 'ppt') {
+    const parsed = parseLegacyDocBuffer(bytes);
+    return {
+      name,
+      ext,
+      size,
+      mimeType: mimeType || 'application/msword',
+      content: parsed.text.slice(0, 60000),
+      summaryMeta: `${ext.toUpperCase()} Document`,
+      warnings: parsed.warnings,
+    };
+  }
+
+  if (ext === 'pptx' || ext === 'odt') {
+    const parsed = await parseZipOfficeText(bytes, ext);
+    return {
+      name,
+      ext,
+      size,
+      mimeType: mimeType || 'application/octet-stream',
+      content: parsed.text.slice(0, 60000),
+      summaryMeta: parsed.summaryMeta,
       warnings: parsed.warnings,
     };
   }
@@ -463,7 +603,22 @@ export async function parseDocumentBytes(params: {
 
   const decoded = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(bytes)).replace(/^\uFEFF/, '');
   if (decoded.includes('\u0000')) {
-    throw new Error(`${name} appears to contain binary/corrupt data rather than readable text.`);
+    const asciiStrings =
+      new TextDecoder('latin1')
+        .decode(new Uint8Array(bytes))
+        .match(/[A-Za-z0-9.,:;!?'"%/()\-_@#&\s]{6,}/g) ?? [];
+    const preview = asciiStrings.slice(0, 300).join('\n');
+    return {
+      name,
+      ext: ext || 'bin',
+      size,
+      mimeType: mimeType || 'application/octet-stream',
+      content:
+        preview ||
+        `[Attached file: ${name}, type: ${mimeType || 'binary'}, size: ${Math.round(size / 1024)} KB]`,
+      summaryMeta: `${(ext || 'FILE').toUpperCase()} · ${Math.max(1, Math.round(size / 1024))} KB`,
+      warnings: [],
+    };
   }
 
   const lineCount = decoded.split(/\r?\n/).length;

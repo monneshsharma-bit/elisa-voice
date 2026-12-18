@@ -21,7 +21,8 @@ export function apiUrl(path: string): string {
 
 export function isPersonalizedUserName(name?: string | null): boolean {
   const clean = (name ?? '').trim();
-  return clean.length > 0 && clean.toLowerCase() !== 'workspace user';
+  const lower = clean.toLowerCase();
+  return clean.length > 0 && lower !== 'workspace user' && lower !== 'pooja';
 }
 
 export function extractUserName(rawInput: string): string {

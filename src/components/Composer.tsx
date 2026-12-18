@@ -3,20 +3,20 @@ import {
   ArrowUp,
   FileSpreadsheet,
   FileText,
+  Film,
   FolderOpen,
   Loader2,
   Mic,
   MicOff,
+  Music,
   Paperclip,
-  ShieldAlert,
-  ShieldCheck,
+  Share2,
   Square,
   X,
 } from 'lucide-react';
 import { Attachment } from '../types/chat';
 import type { LegalDocTab } from './LegalModal';
 import {
-  DOCUMENT_EXTENSIONS,
   base64ToUint8Array,
   parseDocumentBytes,
 } from '../lib/documentParser';
@@ -31,9 +31,7 @@ interface ComposerProps {
   onStop: () => void;
   isStreaming: boolean;
   voiceDictationEnabled?: boolean;
-  selectedModel?: string;
-  cloudDocConsent: boolean;
-  onToggleCloudDocConsent: (next: boolean) => void;
+  onOpenShare?: () => void;
   onOpenLegal?: (tab: LegalDocTab) => void;
 }
 
@@ -48,7 +46,45 @@ interface SpeechRecognitionInstance {
   stop: () => void;
 }
 
-const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_FILE_BYTES = 18 * 1024 * 1024;
+const AUDIO_EXT_MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  opus: 'audio/opus',
+  wma: 'audio/x-ms-wma',
+};
+const VIDEO_EXT_MIME: Record<string, string> = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  m4v: 'video/mp4',
+  '3gp': 'video/3gpp',
+};
+const IMAGE_EXT_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  heic: 'image/heic',
+};
+
+function fileToDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(file);
+  });
+}
 
 export const Composer: React.FC<ComposerProps> = ({
   value,
@@ -60,9 +96,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onStop,
   isStreaming,
   voiceDictationEnabled = true,
-  selectedModel = 'gemini-3.5-flash-lite',
-  cloudDocConsent,
-  onToggleCloudDocConsent,
+  onOpenShare,
   onOpenLegal,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -76,15 +110,12 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const hasDesktopPicker =
     typeof window !== 'undefined' && Boolean(window.elisaDesktop?.files?.pickDocuments);
-  const isLocalOllama = selectedModel.startsWith('ollama:');
-  const hasDocumentAttachments = attachments.some((a) => !a.isImage);
-  const needsCloudDocConsent = hasDocumentAttachments && !isLocalOllama && !cloudDocConsent;
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [value]);
 
   useEffect(() => {
@@ -100,39 +131,37 @@ export const Composer: React.FC<ComposerProps> = ({
     const warnings: string[] = [];
 
     try {
-      for (const file of fileList.slice(0, 5)) {
+      for (const file of fileList.slice(0, 6)) {
         if (file.size > MAX_FILE_BYTES) {
-          warnings.push(`${file.name} exceeds the 15 MB limit.`);
+          warnings.push(`${file.name} exceeds the 18 MB limit.`);
           continue;
         }
 
         const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-        const isImage = file.type.startsWith('image/');
-        const isSupportedDoc =
-          file.type.startsWith('text/') || DOCUMENT_EXTENSIONS.has(ext);
+        const isImage = file.type.startsWith('image/') || Boolean(IMAGE_EXT_MIME[ext]);
+        const isAudio = file.type.startsWith('audio/') || Boolean(AUDIO_EXT_MIME[ext]);
+        const isVideo = file.type.startsWith('video/') || Boolean(VIDEO_EXT_MIME[ext]);
 
-        if (!isImage && !isSupportedDoc) {
-          warnings.push(
-            `${file.name}: Unsupported format. Supported: PDF, DOCX, XLSX, XLS, CSV, TXT, MD, JSON, code files, and images.`
-          );
-          continue;
-        }
-
-        if (isImage) {
-          const dataUrl = await new Promise<string>((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-            reader.onerror = () => resolve('');
-            reader.readAsDataURL(file);
-          });
+        if (isImage || isAudio || isVideo) {
+          const resolvedMime =
+            file.type ||
+            IMAGE_EXT_MIME[ext] ||
+            AUDIO_EXT_MIME[ext] ||
+            VIDEO_EXT_MIME[ext] ||
+            'application/octet-stream';
+          const rawUrl = await fileToDataUrl(file);
+          const dataUrl =
+            rawUrl.startsWith('data:application/octet-stream') && resolvedMime
+              ? rawUrl.replace(/^data:application\/octet-stream/, `data:${resolvedMime}`)
+              : rawUrl;
           if (dataUrl) {
             processed.push({
               id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
               name: file.name,
-              mimeType: file.type || 'image/png',
+              mimeType: resolvedMime,
               size: file.size,
               content: dataUrl,
-              isImage: true,
+              isImage,
             });
           }
           continue;
@@ -149,12 +178,21 @@ export const Composer: React.FC<ComposerProps> = ({
           if (parsed.warnings.length > 0) {
             warnings.push(`${file.name}: ${parsed.warnings[0]}`);
           }
+
+          let contentToStore = parsed.content;
+          if (ext === 'pdf' && parsed.isScannedPdf && file.size <= 12 * 1024 * 1024) {
+            const pdfDataUrl = await fileToDataUrl(file);
+            if (pdfDataUrl) {
+              contentToStore = pdfDataUrl;
+            }
+          }
+
           processed.push({
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             name: `${parsed.name} (${parsed.summaryMeta})`,
             mimeType: parsed.mimeType,
             size: parsed.size,
-            content: parsed.content,
+            content: contentToStore,
             isImage: false,
           });
         } catch (err: unknown) {
@@ -193,16 +231,27 @@ export const Composer: React.FC<ComposerProps> = ({
         return;
       }
 
-      for (const f of picked.files.slice(0, 5)) {
+      for (const f of picked.files.slice(0, 6)) {
         try {
-          if (f.mimeType.startsWith('image/')) {
+          const ext = f.ext?.toLowerCase() || f.name.split('.').pop()?.toLowerCase() || '';
+          const isImage = f.mimeType.startsWith('image/') || Boolean(IMAGE_EXT_MIME[ext]);
+          const isAudio = f.mimeType.startsWith('audio/') || Boolean(AUDIO_EXT_MIME[ext]);
+          const isVideo = f.mimeType.startsWith('video/') || Boolean(VIDEO_EXT_MIME[ext]);
+
+          if (isImage || isAudio || isVideo) {
+            const resolvedMime =
+              f.mimeType ||
+              IMAGE_EXT_MIME[ext] ||
+              AUDIO_EXT_MIME[ext] ||
+              VIDEO_EXT_MIME[ext] ||
+              'application/octet-stream';
             processed.push({
               id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
               name: f.name,
-              mimeType: f.mimeType,
+              mimeType: resolvedMime,
               size: f.size,
-              content: `data:${f.mimeType};base64,${f.base64}`,
-              isImage: true,
+              content: `data:${resolvedMime};base64,${f.base64}`,
+              isImage,
             });
             continue;
           }
@@ -218,12 +267,17 @@ export const Composer: React.FC<ComposerProps> = ({
           if (parsed.warnings.length > 0) {
             warnings.push(`${f.name}: ${parsed.warnings[0]}`);
           }
+          const finalContent =
+            ext === 'pdf' && parsed.isScannedPdf && f.base64
+              ? `data:application/pdf;base64,${f.base64}`
+              : parsed.content;
+
           processed.push({
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             name: `${parsed.name} (${parsed.summaryMeta})`,
             mimeType: parsed.mimeType,
             size: parsed.size,
-            content: parsed.content,
+            content: finalContent,
             isImage: false,
           });
         } catch (err: unknown) {
@@ -265,7 +319,7 @@ export const Composer: React.FC<ComposerProps> = ({
     const recognition = new SpeechRec();
     recognition.continuous = false;
     recognition.interimResults = false;
-    recognition.lang = 'en-IN';
+    recognition.lang = 'hi-IN';
 
     recognition.onresult = (event) => {
       const transcript = Array.from(event.results)
@@ -290,25 +344,19 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const canSend =
-    (value.trim().length > 0 || attachments.length > 0) &&
-    !parsingFiles &&
-    !needsCloudDocConsent;
+    (value.trim().length > 0 || attachments.length > 0) && !parsingFiles;
 
   const attemptSend = () => {
-    if (needsCloudDocConsent) {
-      setNotice('Enable cloud document consent below before sending local PDF/Word/Excel text to a cloud AI provider, or switch to Local Ollama.');
-      return;
-    }
     if (canSend && !isStreaming) {
       onSend();
     }
   };
 
   return (
-    <div className="shrink-0 px-4 pb-4 pt-2 sm:px-6 sm:pb-6">
-      <div className="mx-auto max-w-3xl">
+    <div className="w-full shrink-0 px-1.5 pb-3 pt-1 sm:px-2.5 sm:pb-4">
+      <div className="w-full">
         {notice && (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-yellow-500/30 dark:bg-yellow-500/10 dark:text-yellow-200">
+          <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-yellow-500/30 dark:bg-yellow-500/10 dark:text-yellow-200">
             <span>{notice}</span>
             <button
               type="button"
@@ -333,87 +381,93 @@ export const Composer: React.FC<ComposerProps> = ({
             const dropped = Array.from(e.dataTransfer.files ?? []);
             void processBrowserFiles(dropped);
           }}
-          className={`rounded-2xl border bg-white shadow-sm transition-colors focus-within:border-sky-500 focus-within:ring-2 focus-within:ring-sky-500/15 dark:bg-slate-900 dark:focus-within:border-sky-400 ${
+          className={`rounded-2xl border-2 bg-white shadow-sm transition-colors focus-within:ring-2 dark:bg-slate-900 ${
             isDragOver
-              ? 'border-sky-500 ring-2 ring-sky-500/25'
-              : 'border-slate-200 dark:border-slate-800'
+              ? 'border-sky-600 ring-2 ring-sky-500/25 dark:border-sky-400'
+              : 'border-slate-900 focus-within:border-black focus-within:ring-slate-900/20 dark:border-slate-300 dark:focus-within:border-white dark:focus-within:ring-white/20'
           }`}
         >
           {attachments.length > 0 && (
-            <div className="space-y-2 border-b border-slate-100 px-3.5 pt-3 pb-2.5 dark:border-slate-800">
-              <div className="flex flex-wrap gap-2">
+            <div className="border-b border-slate-300 px-3 pt-2 pb-2 dark:border-slate-700">
+              <div className="flex flex-wrap gap-1.5">
                 {attachments.map((att) => {
                   const isSheet = /\.(xlsx|xls|csv)/i.test(att.name);
+                  const isAudio = att.mimeType.startsWith('audio/');
+                  const isVideo = att.mimeType.startsWith('video/');
                   return (
                     <div
                       key={att.id}
-                      className="group relative flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="group relative flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs text-slate-800 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
                     >
                       {att.isImage ? (
                         <img
                           src={att.content}
                           alt={att.name}
                           referrerPolicy="no-referrer"
-                          className="h-7 w-7 rounded object-cover"
+                          className="h-6 w-6 rounded object-cover"
                         />
+                      ) : isAudio ? (
+                        <Music className="h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" />
+                      ) : isVideo ? (
+                        <Film className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
                       ) : isSheet ? (
-                        <FileSpreadsheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                       ) : (
-                        <FileText className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                        <FileText className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
                       )}
-                      <span className="max-w-[200px] truncate font-medium">{att.name}</span>
+                      <span className="max-w-[180px] truncate font-medium">{att.name}</span>
                       <button
                         type="button"
                         onClick={() => onRemoveAttachment(att.id)}
                         aria-label={`Remove ${att.name}`}
-                        className="rounded-full p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-900 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+                        className="rounded-full p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:hover:bg-slate-700 dark:hover:text-slate-100"
                       >
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-3 w-3" />
                       </button>
                     </div>
                   );
                 })}
               </div>
-
-              {hasDocumentAttachments && (
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11.5px] ${
-                    isLocalOllama
-                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200'
-                      : cloudDocConsent
-                        ? 'border-sky-200 bg-sky-50/70 text-sky-900 dark:border-sky-800 dark:bg-sky-950/30 dark:text-sky-200'
-                        : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-yellow-500/30 dark:bg-yellow-500/10 dark:text-yellow-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {isLocalOllama ? (
-                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <ShieldAlert className="h-4 w-4 shrink-0" />
-                    )}
-                    <span>
-                      {isLocalOllama
-                        ? 'Local Ollama active: extracted document text stays 100% on this Windows PC.'
-                        : 'Privacy notice: extracted text from local documents will be sent to the selected cloud AI provider.'}
-                    </span>
-                  </div>
-                  {!isLocalOllama && (
-                    <label className="flex cursor-pointer items-center gap-1.5 font-semibold whitespace-nowrap">
-                      <input
-                        type="checkbox"
-                        checked={cloudDocConsent}
-                        onChange={(e) => onToggleCloudDocConsent(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded accent-sky-600"
-                      />
-                      <span>Allow cloud upload</span>
-                    </label>
-                  )}
-                </div>
-              )}
             </div>
           )}
 
-          <div className="px-4 pt-3.5 pb-2">
+          {/* Generous wide & comfortable input row + inline controls */}
+          <div className="flex min-h-[76px] items-center gap-2.5 px-3.5 py-3">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={parsingFiles}
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach any file (JPG, PNG, PDF, DOC, DOCX, XLSX, MP3, MP4, etc.)"
+              aria-label="Attach files"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors"
+            >
+              {parsingFiles ? (
+                <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+              ) : (
+                <Paperclip className="h-4 w-4" />
+              )}
+            </button>
+
+            {hasDesktopPicker && (
+              <button
+                type="button"
+                disabled={parsingFiles}
+                onClick={() => void handleDesktopDocumentPick()}
+                title="Pick files from Windows PC"
+                aria-label="Open Windows file picker"
+                className="hidden sm:flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors"
+              >
+                <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+              </button>
+            )}
+
             <textarea
               ref={textareaRef}
               value={value}
@@ -426,109 +480,76 @@ export const Composer: React.FC<ComposerProps> = ({
               }}
               placeholder={
                 isDragOver
-                  ? 'Drop PDF, Word (.docx), Excel (.xlsx), CSV, or image files here...'
-                  : 'Message ELISA-VOICE or drop PDF / Word / Excel files...'
+                  ? 'Drop JPG, PNG, PDF, DOC, MP3, MP4...'
+                  : 'Message ELISA-VOICE or attach PDF / DOC / JPG / MP3 / MP4...'
               }
               aria-label="Message ELISA-VOICE"
               enterKeyHint="send"
               rows={2}
-              className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
+              className="min-w-0 flex-1 resize-none bg-transparent py-1 text-[15px] leading-snug text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
-          </div>
 
-          <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-1">
-            <div className="flex items-center gap-1">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept="image/*,.pdf,.docx,.xlsx,.xls,.csv,.tsv,.txt,.md,.json,.ts,.tsx,.js,.jsx,.py,.html,.css,.sql,.yaml,.yml,.xml,.log"
-                onChange={handleFileChange}
-                className="hidden"
-              />
+            {voiceDictationEnabled && (
               <button
                 type="button"
-                disabled={parsingFiles}
-                onClick={() => fileInputRef.current?.click()}
-                title="Attach PDF, Word (.docx), Excel (.xlsx/.xls), CSV, code, or image"
-                aria-label="Attach files"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                onClick={toggleVoiceInput}
+                title={isListening ? 'Stop voice dictation' : 'Voice dictation'}
+                aria-label={isListening ? 'Stop voice dictation' : 'Start voice dictation'}
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                  isListening
+                    ? 'bg-amber-100 text-amber-800 dark:bg-yellow-500/20 dark:text-yellow-300'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                }`}
               >
-                {parsingFiles ? (
-                  <Loader2 className="h-4.5 w-4.5 animate-spin text-sky-600" />
-                ) : (
-                  <Paperclip className="h-4.5 w-4.5" />
-                )}
+                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
               </button>
+            )}
 
-              {hasDesktopPicker && (
-                <button
-                  type="button"
-                  disabled={parsingFiles}
-                  onClick={() => void handleDesktopDocumentPick()}
-                  title="Pick PDF / Office documents from Windows PC"
-                  aria-label="Open Windows document picker"
-                  className="hidden sm:flex h-10 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
-                >
-                  <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                  <span>Docs</span>
-                </button>
-              )}
+            {onOpenShare && (
+              <button
+                type="button"
+                onClick={onOpenShare}
+                title="Share public website or conversation"
+                aria-label="Share"
+                className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-sky-600/10 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-600/20 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Share</span>
+              </button>
+            )}
 
-              {voiceDictationEnabled && (
-                <button
-                  type="button"
-                  onClick={toggleVoiceInput}
-                  title={isListening ? 'Stop voice dictation' : 'Voice dictation'}
-                  aria-label={isListening ? 'Stop voice dictation' : 'Start voice dictation'}
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
-                    isListening
-                      ? 'bg-amber-100 text-amber-800 dark:bg-yellow-500/20 dark:text-yellow-300'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {isListening ? <MicOff className="h-4.5 w-4.5" /> : <Mic className="h-4.5 w-4.5" />}
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-slate-500">
-                Enter to send · Shift+Enter for newline
-              </span>
-              {isStreaming ? (
-                <button
-                  type="button"
-                  onClick={onStop}
-                  aria-label="Stop generation"
-                  title="Stop generation (Esc)"
-                  className="flex h-10 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  <span>Stop</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={attemptSend}
-                  disabled={!canSend}
-                  aria-label="Send message"
-                  title={needsCloudDocConsent ? 'Confirm cloud upload consent first' : 'Send message'}
-                  className={`relative z-20 touch-manipulation flex h-10 w-10 items-center justify-center rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
-                    canSend
-                      ? 'bg-sky-600 text-white hover:bg-sky-700 active:scale-95 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400 cursor-pointer'
-                      : 'bg-slate-100 text-slate-400 cursor-not-allowed dark:bg-slate-800 dark:text-slate-600'
-                  }`}
-                >
-                  <ArrowUp className="h-4.5 w-4.5 stroke-[2.2]" />
-                </button>
-              )}
-            </div>
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={onStop}
+                aria-label="Stop generation"
+                title="Stop generation (Esc)"
+                className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition-colors"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={attemptSend}
+                disabled={!canSend}
+                aria-label="Send message"
+                title="Send message"
+                className={`relative z-20 touch-manipulation flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-all ${
+                  canSend
+                    ? 'bg-slate-900 text-white hover:bg-black active:scale-95 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400 cursor-pointer'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed dark:bg-slate-800 dark:text-slate-600'
+                }`}
+              >
+                <ArrowUp className="h-4 w-4 stroke-[2.2]" />
+              </button>
+            )}
           </div>
         </div>
 
-        <p className="mt-2 text-center text-[11px] text-slate-400 dark:text-slate-500">
-          ELISA-VOICE 2.0 · Supports local PDF, Word, Excel, CSV, code &amp; images. Verify critical outputs.
+        <p className="mt-1.5 text-center text-[11px] text-slate-500 dark:text-slate-400">
+          ELISA-VOICE 2.0 · Supports JPG, PNG, PDF, DOC/DOCX, Excel, MP3, MP4 &amp; more.
           {onOpenLegal && (
             <>
               {' · '}
