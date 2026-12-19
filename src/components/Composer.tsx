@@ -90,7 +90,7 @@ async function compressImageIfNeeded(file: File, resolvedMime: string): Promise<
       ? rawUrl.replace(/^data:application\/octet-stream/, `data:${resolvedMime}`)
       : rawUrl;
   const shouldCompress =
-    file.size > 2 * 1024 * 1024 &&
+    file.size > 300 * 1024 &&
     !resolvedMime.includes('svg') &&
     !resolvedMime.includes('gif');
   if (!shouldCompress || !dataUrl || typeof document === 'undefined') {
@@ -100,7 +100,7 @@ async function compressImageIfNeeded(file: File, resolvedMime: string): Promise<
     const img = new Image();
     img.onload = () => {
       try {
-        const maxDim = 1600;
+        const maxDim = 1280;
         const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -111,7 +111,7 @@ async function compressImageIfNeeded(file: File, resolvedMime: string): Promise<
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const jpegUrl = canvas.toDataURL('image/jpeg', 0.84);
+        const jpegUrl = canvas.toDataURL('image/jpeg', 0.8);
         if (jpegUrl && jpegUrl.length < dataUrl.length) {
           resolve({ dataUrl: jpegUrl, mimeType: 'image/jpeg' });
         } else {

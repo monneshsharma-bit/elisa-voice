@@ -789,6 +789,44 @@ function WorkspaceApp() {
 
       try {
         const appCheckHeaders = await getAppCheckHeader();
+        const recentHistory = historyForApi
+          .filter((m) => !m.error)
+          .slice(-10);
+        let lastUserIdx = -1;
+        for (let i = recentHistory.length - 1; i >= 0; i--) {
+          if (recentHistory[i].role === 'user') {
+            lastUserIdx = i;
+            break;
+          }
+        }
+        const compactedMessages = recentHistory.map((m, idx) => {
+          const isLatestUser = idx === lastUserIdx;
+          return {
+            role: m.role,
+            content: typeof m.content === 'string' ? m.content.slice(0, isLatestUser ? 16000 : 4000) : '',
+            attachments: m.attachments?.slice(0, isLatestUser ? 6 : 2).map((a) => {
+              const content = typeof a.content === 'string' ? a.content : '';
+              const isDataUrl = content.startsWith('data:');
+              if (isLatestUser) {
+                return {
+                  name: a.name,
+                  mimeType: a.mimeType,
+                  content: isDataUrl ? content : content.slice(0, 18000),
+                  isImage: a.isImage,
+                };
+              }
+              return {
+                name: a.name,
+                mimeType: a.mimeType,
+                content: isDataUrl
+                  ? `[Earlier attached file: ${a.name}]`
+                  : content.slice(0, 1500),
+                isImage: false,
+              };
+            }),
+          };
+        });
+
         const requestPayload = JSON.stringify({
           model: normalizedModel,
           language: workspaceLanguage,
@@ -799,19 +837,10 @@ function WorkspaceApp() {
           memories: memoryEnabled
             ? memories
                 .filter((m) => m.enabled)
-                .slice(0, 20)
-                .map((m) => ({ category: m.category, content: m.content }))
+                .slice(0, 12)
+                .map((m) => ({ category: m.category, content: m.content.slice(0, 200) }))
             : undefined,
-          messages: historyForApi.map((m) => ({
-            role: m.role,
-            content: m.content,
-            attachments: m.attachments?.map((a) => ({
-              name: a.name,
-              mimeType: a.mimeType,
-              content: a.content,
-              isImage: a.isImage,
-            })),
-          })),
+          messages: compactedMessages,
         });
 
         const primaryUrl = apiUrl('/api/chat');
@@ -950,8 +979,23 @@ function WorkspaceApp() {
               };
 
               if (payload.error) {
+                let displayError = payload.error;
+                const trimmedErr = displayError.trim();
+                if (trimmedErr.startsWith('{')) {
+                  try {
+                    const parsedErr = JSON.parse(trimmedErr) as { error?: { message?: string; code?: string } };
+                    if (parsedErr.error?.code === 'input_tokens_exceeded') {
+                      displayError =
+                        'Request size or token limit exceeded for your API key account tier. Try starting a New Chat or attaching a smaller file (under 1 MB).';
+                    } else if (parsedErr.error?.message) {
+                      displayError = parsedErr.error.message;
+                    }
+                  } catch {
+                    // Keep original error string
+                  }
+                }
                 updateAssistantMessage({
-                  error: payload.error,
+                  error: displayError,
                   durationMs: Date.now() - startedAt,
                 });
                 return;
