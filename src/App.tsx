@@ -816,24 +816,10 @@ function WorkspaceApp() {
 
         const primaryUrl = apiUrl('/api/chat');
         const fallbackUrl = `${FALLBACK_PUBLIC_URL}/api/chat`;
-        let response = await fetch(primaryUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...appCheckHeaders,
-          },
-          signal: controller.signal,
-          body: requestPayload,
-        });
-
-        if (
-          response.status === 404 &&
-          !(response.headers.get('content-type') || '').includes('application/json') &&
-          typeof window !== 'undefined' &&
-          window.location.origin !== FALLBACK_PUBLIC_URL &&
-          !primaryUrl.startsWith(FALLBACK_PUBLIC_URL)
-        ) {
-          response = await fetch(fallbackUrl, {
+        let response: Response;
+        let hitStatic404 = false;
+        try {
+          response = await fetch(primaryUrl, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -842,15 +828,74 @@ function WorkspaceApp() {
             signal: controller.signal,
             body: requestPayload,
           });
+        } catch (primaryErr) {
+          if (primaryErr instanceof DOMException && primaryErr.name === 'AbortError') {
+            throw primaryErr;
+          }
+          throw new Error(
+            'Unable to reach the ELISA-VOICE server. Please check your internet connection or refresh the app.'
+          );
+        }
+
+        const primaryContentType = (response.headers.get('content-type') || '').toLowerCase();
+        const isNetlifyHost =
+          typeof window !== 'undefined' &&
+          (window.location.hostname || '').toLowerCase().endsWith('.netlify.app');
+        const isStaticHtmlFallback =
+          primaryContentType.includes('text/html') ||
+          (response.status === 404 && !primaryContentType.includes('application/json'));
+
+        if (isStaticHtmlFallback && isNetlifyHost) {
+          throw new Error(
+            'Netlify backend function (/api/chat) is not active on this deployment. Redeploy the full repository with netlify.toml & netlify/functions/chat.mjs, add GEMINI_API_KEY in Netlify Site configuration -> Environment variables, and trigger a new deploy.'
+          );
+        }
+
+        if (
+          isStaticHtmlFallback &&
+          typeof window !== 'undefined' &&
+          window.location.origin !== FALLBACK_PUBLIC_URL &&
+          !primaryUrl.startsWith(FALLBACK_PUBLIC_URL)
+        ) {
+          hitStatic404 = true;
+          try {
+            response = await fetch(fallbackUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...appCheckHeaders,
+              },
+              signal: controller.signal,
+              body: requestPayload,
+            });
+          } catch (fbErr) {
+            if (fbErr instanceof DOMException && fbErr.name === 'AbortError') {
+              throw fbErr;
+            }
+            throw new Error(
+              'Backend server (/api/chat) is not reachable from this domain. Open the live ELISA-VOICE app or run the Windows desktop app.'
+            );
+          }
+        }
+        if (hitStatic404 && response.type === 'opaqueredirect') {
+          throw new Error(
+            'Backend server (/api/chat) is not active on this static host. Set GEMINI_API_KEY in your Netlify Functions environment variables or open the live ELISA-VOICE app.'
+          );
         }
 
         if (!response.ok) {
           let errorText = `Request failed (${response.status})`;
           try {
-            const contentType = response.headers.get('content-type') || '';
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
             if (contentType.includes('application/json')) {
               const errJson = (await response.json()) as { error?: string };
               if (errJson.error) errorText = errJson.error;
+            } else if (response.status === 413) {
+              errorText =
+                'Attached file is too large for the hosting request limit (~4 MB on Netlify). Please attach a smaller or compressed file.';
+            } else if (response.status === 502 || response.status === 504) {
+              errorText =
+                'The server function timed out or failed to respond. Check GEMINI_API_KEY and Netlify Function logs, then click Regenerate.';
             } else if (response.status === 404) {
               errorText =
                 'Chat server endpoint is temporarily unreachable. Refresh the page and try again.';
@@ -859,6 +904,15 @@ function WorkspaceApp() {
             // Use default status message
           }
           updateAssistantMessage({ error: errorText });
+          return;
+        }
+
+        const finalContentType = (response.headers.get('content-type') || '').toLowerCase();
+        if (finalContentType.includes('text/html')) {
+          updateAssistantMessage({
+            error:
+              'This host returned a webpage instead of the /api/chat backend. Deploy with netlify.toml & GEMINI_API_KEY or open the live ELISA-VOICE app.',
+          });
           return;
         }
 
@@ -960,11 +1014,16 @@ function WorkspaceApp() {
             durationMs: Date.now() - startedAt,
           });
         } else {
+          const rawMsg =
+            err instanceof Error
+              ? err.message
+              : 'Network error while communicating with ELISA backend.';
+          const friendlyMsg =
+            rawMsg.toLowerCase() === 'failed to fetch'
+              ? 'Unable to connect to the ELISA-VOICE backend server (/api/chat). Make sure you are using the live server, Windows desktop app, or Netlify with GEMINI_API_KEY configured.'
+              : rawMsg;
           updateAssistantMessage({
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Network error while communicating with ELISA backend.',
+            error: friendlyMsg,
             durationMs: Date.now() - startedAt,
           });
         }

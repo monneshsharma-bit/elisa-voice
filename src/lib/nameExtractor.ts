@@ -4,6 +4,15 @@ export const FALLBACK_PUBLIC_URL =
 export function apiUrl(path: string): string {
   if (typeof window === 'undefined') return path;
   const normalized = path.startsWith('/') ? path : `/${path}`;
+  const configuredBase = (
+    (import.meta as unknown as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (configuredBase) {
+    return `${configuredBase}${normalized}`;
+  }
   const isCapacitorNative =
     window.location.protocol === 'capacitor:' ||
     (window.location.protocol === 'https:' &&

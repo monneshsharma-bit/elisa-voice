@@ -83,6 +83,49 @@ function fileToDataUrl(file: Blob): Promise<string> {
   });
 }
 
+async function compressImageIfNeeded(file: File, resolvedMime: string): Promise<{ dataUrl: string; mimeType: string }> {
+  const rawUrl = await fileToDataUrl(file);
+  const dataUrl =
+    rawUrl.startsWith('data:application/octet-stream') && resolvedMime
+      ? rawUrl.replace(/^data:application\/octet-stream/, `data:${resolvedMime}`)
+      : rawUrl;
+  const shouldCompress =
+    file.size > 2 * 1024 * 1024 &&
+    !resolvedMime.includes('svg') &&
+    !resolvedMime.includes('gif');
+  if (!shouldCompress || !dataUrl || typeof document === 'undefined') {
+    return { dataUrl, mimeType: resolvedMime };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ dataUrl, mimeType: resolvedMime });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const jpegUrl = canvas.toDataURL('image/jpeg', 0.84);
+        if (jpegUrl && jpegUrl.length < dataUrl.length) {
+          resolve({ dataUrl: jpegUrl, mimeType: 'image/jpeg' });
+        } else {
+          resolve({ dataUrl, mimeType: resolvedMime });
+        }
+      } catch {
+        resolve({ dataUrl, mimeType: resolvedMime });
+      }
+    };
+    img.onerror = () => resolve({ dataUrl, mimeType: resolvedMime });
+    img.src = dataUrl;
+  });
+}
+
 export const Composer: React.FC<ComposerProps> = ({
   value,
   onChange,
@@ -151,16 +194,24 @@ export const Composer: React.FC<ComposerProps> = ({
             AUDIO_EXT_MIME[ext] ||
             VIDEO_EXT_MIME[ext] ||
             'application/octet-stream';
-          const rawUrl = await fileToDataUrl(file);
-          const dataUrl =
-            rawUrl.startsWith('data:application/octet-stream') && resolvedMime
-              ? rawUrl.replace(/^data:application\/octet-stream/, `data:${resolvedMime}`)
-              : rawUrl;
+          let dataUrl = '';
+          let finalMime = resolvedMime;
+          if (isImage) {
+            const compressed = await compressImageIfNeeded(file, resolvedMime);
+            dataUrl = compressed.dataUrl;
+            finalMime = compressed.mimeType;
+          } else {
+            const rawUrl = await fileToDataUrl(file);
+            dataUrl =
+              rawUrl.startsWith('data:application/octet-stream') && resolvedMime
+                ? rawUrl.replace(/^data:application\/octet-stream/, `data:${resolvedMime}`)
+                : rawUrl;
+          }
           if (dataUrl) {
             processed.push({
               id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
               name: file.name,
-              mimeType: resolvedMime,
+              mimeType: finalMime,
               size: file.size,
               content: dataUrl,
               isImage,

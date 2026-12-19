@@ -392,9 +392,15 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', 1);
+  const extraAllowedOrigins = new Set(
+    (process.env.ELISA_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
   app.use((req: Request, res: Response, next) => {
     const origin = req.headers.origin;
-    if (
+    const isAllowedOrigin =
       origin &&
       (origin === 'capacitor://localhost' ||
         origin === 'https://localhost' ||
@@ -403,9 +409,15 @@ async function startServer() {
         origin.startsWith('http://127.0.0.1') ||
         origin.startsWith('http://192.168.') ||
         origin.startsWith('http://10.') ||
-        origin.startsWith('https://ais-'))
-    ) {
+        origin.startsWith('https://ais-') ||
+        origin.endsWith('.netlify.app') ||
+        origin.endsWith('.vercel.app') ||
+        origin.endsWith('.web.app') ||
+        origin.endsWith('.firebaseapp.com') ||
+        extraAllowedOrigins.has(origin));
+    if (isAllowedOrigin && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Firebase-AppCheck');
     }
