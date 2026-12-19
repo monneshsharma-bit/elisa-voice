@@ -7,6 +7,12 @@ interface ElisaWakeOrbProps {
   paused?: boolean;
   onTranscriptToBox: (text: string) => void;
   onSubmitQuestion: (question: string) => void;
+  compact?: boolean;
+  onStatusChange?: (status: {
+    listening: boolean;
+    awake: boolean;
+    caption: string;
+  }) => void;
 }
 
 interface SpeechRecognitionAlt {
@@ -30,18 +36,37 @@ interface SpeechRecognitionAlt {
   abort?: () => void;
 }
 
-const WAKE_REGEX = /\b(?:hey\s+|ok\s+|hi\s+|hello\s+)?(?:elisa|elisha|alisa|alisha|एलिसा|इलिसा)\b[,:.\s]*/i;
+// Match English & Hindi/Devanagari phonetic transcriptions of "ELISA"
+// (note: \b does not work reliably with Devanagari characters, so use whitespace/start/end boundaries)
+const WAKE_WORD_PATTERN =
+  /(?:^|[\s,.;:!?'"()-])(?:(?:hey|ok|okay|hi|hello|सुनो|हे|ओके|हाय|हेलो)\s+)?(?:elisa|elisha|eliza|elissa|elysa|alisa|alisha|aleesa|aleesha|allisa|allisha|एलिसा|एलीसा|एलीशा|एलिशा|इलिसा|इलीसा|इलीशा|अलीसा|अलीशा|अलिसा|अलिशा|आलीशा|आलिशा)(?:$|[\s,.;:!?'"()-])/i;
+
+const WAKE_STRIP_PATTERN =
+  /(?:^|[\s,.;:!?'"()-])(?:(?:hey|ok|okay|hi|hello|सुनो|हे|ओके|हाय|हेलो)\s+)?(?:elisa|elisha|eliza|elissa|elysa|alisa|alisha|aleesa|aleesha|allisa|allisha|एलिसा|एलीसा|एलीशा|एलिशा|इलिसा|इलीसा|इलीशा|अलीसा|अलीशा|अलिसा|अलिशा|आलीशा|आलिशा)(?:[\s,.;:!?'"()-]+|$)/gi;
+
+function extractAfterWakeWord(spoken: string): { matched: boolean; question: string } {
+  if (!WAKE_WORD_PATTERN.test(spoken)) {
+    return { matched: false, question: '' };
+  }
+  const cleaned = spoken
+    .replace(WAKE_STRIP_PATTERN, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return { matched: true, question: cleaned };
+}
 
 export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
   workspaceLanguage,
   paused = false,
   onTranscriptToBox,
   onSubmitQuestion,
+  compact = false,
+  onStatusChange,
 }) => {
   const [supported, setSupported] = useState(true);
   const [listening, setListening] = useState(false);
   const [awakeMode, setAwakeMode] = useState(false);
-  const [liveCaption, setLiveCaption] = useState<string>('Tap AI circle or say "Elisa ..."');
+  const [liveCaption, setLiveCaption] = useState<string>('Say "ELISA" to activate voice');
 
   const recognitionRef = useRef<SpeechRecognitionAlt | null>(null);
   const mountedRef = useRef(true);
@@ -54,16 +79,28 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
   const quickFailCountRef = useRef(0);
   const restartTimerRef = useRef<number | null>(null);
   const submitTimerRef = useRef<number | null>(null);
+  const pendingQuestionRef = useRef('');
   const lastSubmittedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const permissionGrantedOnceRef = useRef(false);
 
   const langRef = useRef(workspaceLanguage);
   const onTranscriptRef = useRef(onTranscriptToBox);
   const onSubmitRef = useRef(onSubmitQuestion);
+  const onStatusRef = useRef(onStatusChange);
 
   pausedRef.current = paused;
   langRef.current = workspaceLanguage;
   onTranscriptRef.current = onTranscriptToBox;
   onSubmitRef.current = onSubmitQuestion;
+  onStatusRef.current = onStatusChange;
+
+  const updateCaption = useCallback((text: string) => {
+    setLiveCaption(text);
+  }, []);
+
+  useEffect(() => {
+    onStatusRef.current?.({ listening, awake: awakeMode, caption: liveCaption });
+  }, [listening, awakeMode, liveCaption]);
 
   const clearTimers = useCallback(() => {
     if (restartTimerRef.current) {
@@ -86,7 +123,11 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
       rec.onerror = null;
       rec.onend = null;
       try {
-        rec.abort ? rec.abort() : rec.stop();
+        if (rec.abort) {
+          rec.abort();
+        } else {
+          rec.stop();
+        }
       } catch {
         // Ignore stop error
       }
@@ -96,24 +137,46 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
     }
   }, [clearTimers]);
 
-  const dispatchQuestion = useCallback((rawQ: string) => {
-    const clean = rawQ.replace(WAKE_REGEX, '').trim();
-    if (!clean || clean.length < 2) return;
-    const now = Date.now();
-    if (
-      lastSubmittedRef.current.text.toLowerCase() === clean.toLowerCase() &&
-      now - lastSubmittedRef.current.at < 3000
-    ) {
-      return;
-    }
-    lastSubmittedRef.current = { text: clean, at: now };
-    onTranscriptRef.current(clean);
-    setLiveCaption(`Sent: "${clean}"`);
-    setAwakeMode(false);
-    directDictateRef.current = false;
-    awakeUntilRef.current = 0;
-    onSubmitRef.current(clean);
-  }, []);
+  const dispatchQuestion = useCallback(
+    (rawQ: string) => {
+      const clean = rawQ
+        .replace(WAKE_STRIP_PATTERN, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (!clean || clean.length < 2) return;
+      const now = Date.now();
+      if (
+        lastSubmittedRef.current.text.toLowerCase() === clean.toLowerCase() &&
+        now - lastSubmittedRef.current.at < 3500
+      ) {
+        return;
+      }
+      lastSubmittedRef.current = { text: clean, at: now };
+      pendingQuestionRef.current = '';
+      onTranscriptRef.current(clean);
+      updateCaption(`Sent: "${clean}"`);
+      setAwakeMode(false);
+      directDictateRef.current = false;
+      awakeUntilRef.current = 0;
+      onSubmitRef.current(clean);
+    },
+    [updateCaption]
+  );
+
+  const scheduleAutoSubmit = useCallback(
+    (question: string, delayMs = 1500) => {
+      pendingQuestionRef.current = question;
+      if (submitTimerRef.current) {
+        window.clearTimeout(submitTimerRef.current);
+      }
+      submitTimerRef.current = window.setTimeout(() => {
+        if (pendingQuestionRef.current.trim().length >= 2) {
+          dispatchQuestion(pendingQuestionRef.current);
+        }
+      }, delayMs);
+    },
+    [dispatchQuestion]
+  );
 
   const startListener = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -136,17 +199,17 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
       const recognition = new SpeechRec();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang =
-        langRef.current === 'en' ? 'en-IN' : 'hi-IN';
+      recognition.lang = langRef.current === 'en' ? 'en-US' : 'hi-IN';
 
       recognition.onstart = () => {
         if (!mountedRef.current) return;
         startedAtRef.current = Date.now();
+        permissionGrantedOnceRef.current = true;
         setListening(true);
         if (directDictateRef.current) {
-          setLiveCaption('Listening now... boliye');
+          updateCaption('Manual voice input active — speak now');
         } else {
-          setLiveCaption('Hands-free ready · Say "Elisa ..."');
+          updateCaption('Listening for wake word "ELISA"...');
         }
       };
 
@@ -170,34 +233,36 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
         const spoken = latestFinal || latestInterim;
         if (!spoken) return;
 
-        const hasWakeWord = WAKE_REGEX.test(spoken);
+        const wakeCheck = extractAfterWakeWord(spoken);
         const currentlyAwake = directDictateRef.current || Date.now() < awakeUntilRef.current;
 
-        if (hasWakeWord) {
-          awakeUntilRef.current = Date.now() + 14000;
+        // STRICT WAKE-WORD GATE: Do NOT type or send anything until "ELISA" is heard
+        // (unless the user explicitly clicked the mic button for manual voice input).
+        if (wakeCheck.matched) {
+          awakeUntilRef.current = Date.now() + 16000;
           setAwakeMode(true);
-          const afterWake = spoken.replace(WAKE_REGEX, '').trim();
-
-          if (afterWake.length >= 2) {
-            onTranscriptRef.current(afterWake);
-            setLiveCaption(`Elisa sun rahi hai: "${afterWake}"`);
+          if (wakeCheck.question.length >= 2) {
+            onTranscriptRef.current(wakeCheck.question);
+            updateCaption(`ELISA listening: "${wakeCheck.question}"`);
             if (latestFinal) {
-              if (submitTimerRef.current) window.clearTimeout(submitTimerRef.current);
-              submitTimerRef.current = window.setTimeout(() => {
-                dispatchQuestion(afterWake);
-              }, 700);
+              scheduleAutoSubmit(wakeCheck.question, 1600);
             }
           } else {
-            setLiveCaption('Haan, boliye... aapka sawaal sun rahi hoon');
+            updateCaption('ELISA activated — ask your question...');
           }
-        } else if (currentlyAwake) {
-          onTranscriptRef.current(spoken);
-          setLiveCaption(`"${spoken}"`);
-          if (latestFinal) {
-            if (submitTimerRef.current) window.clearTimeout(submitTimerRef.current);
-            submitTimerRef.current = window.setTimeout(() => {
-              dispatchQuestion(spoken);
-            }, 700);
+          return;
+        }
+
+        if (currentlyAwake) {
+          // Extend active window while user is speaking their full question
+          awakeUntilRef.current = Date.now() + 14000;
+          const cleanSpoken = spoken.trim();
+          if (cleanSpoken) {
+            onTranscriptRef.current(cleanSpoken);
+            updateCaption(`Typing: "${cleanSpoken}"`);
+            if (latestFinal) {
+              scheduleAutoSubmit(cleanSpoken, 1600);
+            }
           }
         }
       };
@@ -211,7 +276,7 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
           setListening(false);
           setAwakeMode(false);
           directDictateRef.current = false;
-          setLiveCaption('Tap AI circle to allow microphone');
+          updateCaption('Click blue mic once to allow microphone');
         }
       };
 
@@ -226,12 +291,11 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
           quickFailCountRef.current = 0;
         }
 
-        // Stop thrashing if browser keeps closing recognition immediately (e.g. iframe mic restriction)
         if (quickFailCountRef.current >= 3) {
           blockedRef.current = true;
           setListening(false);
           setAwakeMode(false);
-          setLiveCaption('Tap AI circle once to speak to Elisa');
+          updateCaption('Click blue mic to enable "ELISA" wake word');
           return;
         }
 
@@ -240,7 +304,7 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
             if (mountedRef.current) {
               startListener();
             }
-          }, 1200);
+          }, 900);
         } else {
           setListening(false);
         }
@@ -251,62 +315,87 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
     } catch {
       recognitionRef.current = null;
       setListening(false);
-      setLiveCaption('Tap AI circle once to speak to Elisa');
+      updateCaption('Click blue mic to enable "ELISA" wake word');
     }
-  }, [dispatchQuestion]);
+  }, [scheduleAutoSubmit, updateCaption]);
 
+  // Auto-enable continuous "ELISA" wake-word detection when microphone permission is granted
   useEffect(() => {
     mountedRef.current = true;
 
-    // Check mic permission quietly before auto-starting so we don't cause error loops
-    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
-      navigator.permissions
-        .query({ name: 'microphone' as PermissionName })
-        .then((status) => {
-          if (!mountedRef.current) return;
-          if (status.state === 'granted' && !pausedRef.current) {
-            startListener();
-          } else {
-            setLiveCaption('Tap AI circle once to enable "Elisa ..." voice');
-          }
-        })
-        .catch(() => {
-          setLiveCaption('Tap AI circle once to enable "Elisa ..." voice');
-        });
-    } else {
-      setLiveCaption('Tap AI circle once to enable "Elisa ..." voice');
-    }
+    const tryAutoStart = () => {
+      if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+        navigator.permissions
+          .query({ name: 'microphone' as PermissionName })
+          .then((status) => {
+            if (!mountedRef.current) return;
+            if (status.state === 'granted' && !pausedRef.current) {
+              startListener();
+            } else {
+              updateCaption('Click blue mic once to enable "ELISA" wake word');
+            }
+            status.onchange = () => {
+              if (!mountedRef.current) return;
+              if (status.state === 'granted' && !pausedRef.current && !manualMuteRef.current) {
+                blockedRef.current = false;
+                quickFailCountRef.current = 0;
+                startListener();
+              }
+            };
+          })
+          .catch(() => {
+            // In Electron / browsers without permissions.query, attempt clean start once
+            if (!pausedRef.current) {
+              startListener();
+            }
+          });
+      } else if (!pausedRef.current) {
+        startListener();
+      }
+    };
+
+    tryAutoStart();
 
     return () => {
       mountedRef.current = false;
       stopListener();
     };
-  }, [startListener, stopListener]);
+  }, [startListener, stopListener, updateCaption]);
 
+  // Pause wake-word while AI is streaming/speaking so ELISA doesn't hear herself
   useEffect(() => {
     if (paused) {
       stopListener();
-    } else if (!manualMuteRef.current && !blockedRef.current && !recognitionRef.current) {
-      // Resume only if already unlocked previously
-      if (quickFailCountRef.current === 0 && listening) {
-        startListener();
-      }
+    } else if (
+      permissionGrantedOnceRef.current &&
+      !manualMuteRef.current &&
+      !blockedRef.current &&
+      !recognitionRef.current
+    ) {
+      restartTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current && !pausedRef.current) {
+          startListener();
+        }
+      }, 650);
     }
-  }, [paused, listening, startListener, stopListener]);
+  }, [paused, startListener, stopListener]);
 
   if (!supported) return null;
 
   const handleOrbClick = async () => {
+    // If user is currently in manual dictation mode, stop manual dictation & return to wake-word standby
     if (listening && directDictateRef.current) {
-      manualMuteRef.current = true;
       directDictateRef.current = false;
       setAwakeMode(false);
-      stopListener();
-      setLiveCaption('Mic paused · Tap AI circle to speak');
+      awakeUntilRef.current = 0;
+      if (pendingQuestionRef.current.trim().length >= 2) {
+        dispatchQuestion(pendingQuestionRef.current);
+      }
+      updateCaption('Listening for wake word "ELISA"...');
       return;
     }
 
-    // Request real browser mic access cleanly on user click so recognition never flickers/fails
+    // Request mic permission cleanly on user gesture if needed
     try {
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -315,12 +404,14 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
     } catch {
       blockedRef.current = true;
       setListening(false);
-      setLiveCaption('Microphone blocked in browser settings');
+      updateCaption('Microphone permission denied');
       return;
     }
 
+    // Enable manual voice input right away while keeping wake-word system unlocked
     manualMuteRef.current = false;
     blockedRef.current = false;
+    permissionGrantedOnceRef.current = true;
     quickFailCountRef.current = 0;
     directDictateRef.current = true;
     awakeUntilRef.current = Date.now() + 20000;
@@ -329,33 +420,69 @@ export const ElisaWakeOrb: React.FC<ElisaWakeOrbProps> = ({
     startListener();
   };
 
+  if (compact) {
+    return (
+      <div className="relative flex shrink-0 items-center justify-center">
+        {awakeMode && (
+          <span className="pointer-events-none absolute -inset-1 rounded-full bg-gradient-to-tr from-blue-500 via-indigo-500 to-violet-500 opacity-75 blur-sm animate-pulse" />
+        )}
+        <button
+          type="button"
+          onClick={() => void handleOrbClick()}
+          title={
+            awakeMode
+              ? 'Listening to your question... (Click to finish)'
+              : listening
+                ? 'Wake word "ELISA" active — say "ELISA" or click for manual voice input'
+                : 'Enable "ELISA" wake-word voice input'
+          }
+          aria-label="ELISA wake-word and voice input microphone"
+          className={`relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 via-indigo-600 to-violet-600 text-white shadow-md ring-2 transition-transform hover:scale-105 active:scale-95 ${
+            awakeMode
+              ? 'ring-cyan-300 scale-105'
+              : listening
+                ? 'ring-blue-200 dark:ring-indigo-400/60'
+                : 'ring-white/80 opacity-85 dark:ring-slate-800'
+          }`}
+        >
+          <span className="pointer-events-none absolute inset-0.5 rounded-full bg-[radial-gradient(circle_at_30%_25%,rgba(255,255,255,0.45),transparent_60%)]" />
+          {listening ? (
+            <Mic className={`relative h-4 w-4 drop-shadow ${awakeMode ? 'animate-pulse' : ''}`} />
+          ) : (
+            <MicOff className="relative h-4 w-4 opacity-95" />
+          )}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col items-center justify-center py-1.5 select-none">
       <div className="relative flex items-center justify-center">
         <span
           className={`pointer-events-none absolute -inset-2 rounded-full opacity-75 blur-md transition-all duration-500 ${
             awakeMode
-              ? 'animate-pulse bg-gradient-to-tr from-cyan-400 via-fuchsia-500 to-amber-400 scale-110'
+              ? 'animate-pulse bg-gradient-to-tr from-blue-500 via-indigo-500 to-violet-500 scale-110'
               : listening
-                ? 'bg-gradient-to-tr from-sky-400 via-violet-500 to-pink-500 opacity-55'
-                : 'bg-gradient-to-tr from-cyan-400 via-violet-500 to-fuchsia-500 opacity-45'
+                ? 'bg-gradient-to-tr from-blue-400 via-indigo-500 to-violet-500 opacity-55'
+                : 'bg-gradient-to-tr from-blue-400 via-indigo-500 to-violet-500 opacity-35'
           }`}
         />
         <span
           className={`pointer-events-none absolute -inset-1 rounded-full p-[2px] ${
-            listening
-              ? 'bg-[conic-gradient(from_0deg,#06b6d4,#8b5cf6,#ec4899,#f59e0b,#10b981,#06b6d4)] animate-[spin_5s_linear_infinite]'
-              : 'bg-[conic-gradient(from_0deg,#06b6d4,#8b5cf6,#ec4899,#f59e0b,#10b981,#06b6d4)] opacity-85'
+            awakeMode
+              ? 'bg-[conic-gradient(from_0deg,#38bdf8,#3b82f6,#6366f1,#8b5cf6,#38bdf8)] animate-[spin_3s_linear_infinite]'
+              : 'bg-[conic-gradient(from_0deg,#38bdf8,#3b82f6,#6366f1,#8b5cf6,#38bdf8)] opacity-85'
           }`}
         />
         <button
           type="button"
           onClick={() => void handleOrbClick()}
-          title="Colorful AI Voice Circle — tap once, then speak or say 'Elisa ...'"
-          aria-label="Colorful AI hands-free voice orb"
-          className="relative z-10 flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-cyan-500 via-indigo-600 to-fuchsia-600 text-white shadow-lg ring-2 ring-white/80 transition-transform hover:scale-105 active:scale-95 dark:ring-slate-900"
+          title='Say "ELISA" for hands-free voice input, or click for manual voice typing'
+          aria-label="ELISA wake-word voice orb"
+          className="relative z-10 flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 via-indigo-600 to-violet-600 text-white shadow-lg ring-2 ring-white/80 transition-transform hover:scale-105 active:scale-95 dark:ring-slate-900"
         >
-          <span className="pointer-events-none absolute inset-1 rounded-full bg-[radial-gradient(circle_at_30%_25%,rgba(255,255,255,0.55),transparent_60%)]" />
+          <span className="pointer-events-none absolute inset-1 rounded-full bg-[radial-gradient(circle_at_30%_25%,rgba(255,255,255,0.5),transparent_60%)]" />
           {listening ? (
             <Mic className={`relative h-5 w-5 drop-shadow ${awakeMode ? 'animate-pulse' : ''}`} />
           ) : (

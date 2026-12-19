@@ -6,7 +6,6 @@ import {
   Languages,
   LogIn,
   Menu,
-  Mic,
   Moon,
   PanelLeftOpen,
   Pin,
@@ -14,9 +13,16 @@ import {
   Sun,
   User,
 } from 'lucide-react';
-import { Conversation, ProviderOption, WorkspaceLanguage } from '../types/chat';
+import {
+  Conversation,
+  ProviderOption,
+  ThemePreference,
+  WorkspaceLanguage,
+} from '../types/chat';
+import { CustomThemeConfig } from '../lib/themeConfig';
 import { ElisaLogo } from './ElisaLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ThemePickerMenu } from './ThemePickerMenu';
 
 interface TopBarProps {
   sidebarOpen: boolean;
@@ -29,14 +35,16 @@ interface TopBarProps {
   onTogglePin: (id: string) => void;
   onExportMarkdown: (conv: Conversation) => void;
   onNewChat: () => void;
+  themeMode: ThemePreference;
+  onSetThemeMode: (mode: ThemePreference) => void;
+  customTheme: CustomThemeConfig;
+  onUpdateCustomTheme: (config: CustomThemeConfig) => void;
   resolvedDark: boolean;
   onToggleTheme: () => void;
   firebaseLabel?: string | null;
   onOpenAuth?: () => void;
   workspaceLanguage: WorkspaceLanguage;
   onChangeLanguage: (lang: WorkspaceLanguage) => void;
-  voiceAvatarOpen: boolean;
-  onToggleVoiceAvatar: () => void;
 }
 
 const LANGUAGE_OPTIONS: Array<{ id: WorkspaceLanguage; label: string }> = [
@@ -57,14 +65,16 @@ export const TopBar: React.FC<TopBarProps> = ({
   onTogglePin,
   onExportMarkdown,
   onNewChat,
+  themeMode,
+  onSetThemeMode,
+  customTheme,
+  onUpdateCustomTheme,
   resolvedDark,
   onToggleTheme,
   firebaseLabel,
   onOpenAuth,
   workspaceLanguage,
   onChangeLanguage,
-  voiceAvatarOpen,
-  onToggleVoiceAvatar,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
@@ -89,7 +99,13 @@ export const TopBar: React.FC<TopBarProps> = ({
     .find((m) => m.id === selectedModel);
 
   return (
-    <header className="relative z-30 flex h-14 w-full shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-2.5 sm:px-4 backdrop-blur-xs dark:border-slate-800/80 dark:bg-[#0B1120]/95">
+    <header
+      className="relative z-30 flex h-14 w-full shrink-0 flex-nowrap items-center justify-between gap-2 border-b px-2.5 sm:px-4 backdrop-blur-xs transition-colors"
+      style={{
+        backgroundColor: 'var(--elisa-header-bg)',
+        borderColor: 'var(--elisa-border-tint)',
+      }}
+    >
       {/* Left: Sidebar Toggle + Brand + Model Selector */}
       <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
         <button
@@ -189,7 +205,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Single-line Language Icon, 3D Voice, Install App, Actions, Account Email & Theme */}
+      {/* Right: Language Icon, Install App, Actions, Account Email, Theme Picker & Dark Mode */}
       <div className="flex shrink-0 flex-nowrap items-center gap-1 sm:gap-1.5">
         <div className="relative" ref={langMenuRef}>
           <button
@@ -199,7 +215,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title={`Language: ${LANGUAGE_OPTIONS.find((l) => l.id === workspaceLanguage)?.label ?? 'Auto'}`}
             className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50/90 text-slate-700 hover:bg-slate-100 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors"
           >
-            <Languages className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+            <Languages className="h-4 w-4" style={{ color: customTheme.primary }} />
           </button>
 
           {langOpen && (
@@ -228,21 +244,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={onToggleVoiceAvatar}
-          aria-pressed={voiceAvatarOpen}
-          title="Open ELISA 3D Live Voice & Song Companion"
-          className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-            voiceAvatarOpen
-              ? 'border-sky-500 bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
-              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Mic className="h-3.5 w-3.5 shrink-0" />
-          <span className="hidden xl:inline">3D Voice</span>
-        </button>
 
         <PWAInstallButton />
 
@@ -298,6 +299,13 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </button>
         )}
+
+        <ThemePickerMenu
+          themeMode={themeMode}
+          onSetThemeMode={onSetThemeMode}
+          customTheme={customTheme}
+          onUpdateCustomTheme={onUpdateCustomTheme}
+        />
 
         <button
           type="button"

@@ -7,6 +7,18 @@
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --elisa-primary: #0284c7;
+    --elisa-accent: #2563eb;
+    --elisa-primary-soft: rgba(2, 132, 199, 0.12);
+    --elisa-accent-soft: rgba(37, 99, 235, 0.11);
+    --elisa-primary-ring: rgba(2, 132, 199, 0.35);
+    --elisa-canvas-bg: #f8fafc;
+    --elisa-header-bg: rgba(255, 255, 255, 0.92);
+  }
+
+  .dark {
+    --elisa-canvas-bg: #0b1120;
+    --elisa-header-bg: rgba(11, 17, 32, 0.94);
   }
 
   html {
@@ -219,7 +231,65 @@
   color: #7dd3fc;
 }
 
+@property --elisa-border-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes elisa-border-run {
+  to {
+    --elisa-border-angle: 360deg;
+  }
+}
+
+/* Smooth running animated rectangular border frame around complete ELISA answer area */
+.elisa-answer-frame {
+  position: relative;
+  border-radius: 1rem;
+  padding: 2.5px;
+  background: conic-gradient(
+    from var(--elisa-border-angle),
+    rgba(37, 99, 235, 0.2) 0deg,
+    rgba(56, 189, 248, 0.28) 120deg,
+    var(--elisa-accent) 220deg,
+    var(--elisa-primary) 285deg,
+    #1d4ed8 330deg,
+    #60a5fa 352deg,
+    rgba(37, 99, 235, 0.2) 360deg
+  );
+  animation: elisa-border-run 3.6s linear infinite;
+  box-shadow: 0 2px 12px -3px var(--elisa-primary-ring);
+}
+
+.dark .elisa-answer-frame {
+  background: conic-gradient(
+    from var(--elisa-border-angle),
+    rgba(56, 189, 248, 0.16) 0deg,
+    rgba(37, 99, 235, 0.22) 120deg,
+    #38bdf8 230deg,
+    var(--elisa-primary) 290deg,
+    var(--elisa-accent) 340deg,
+    #7dd3fc 355deg,
+    rgba(56, 189, 248, 0.16) 360deg
+  );
+  box-shadow: 0 2px 14px -3px var(--elisa-primary-ring);
+}
+
+.elisa-answer-frame-inner {
+  border-radius: calc(1rem - 2.5px);
+  background: var(--elisa-surface-bg, #ffffff);
+}
+
+.dark .elisa-answer-frame-inner {
+  background: var(--elisa-surface-bg, #0f172a);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .elisa-answer-frame {
+    animation: none;
+    background: linear-gradient(135deg, #2563eb, #38bdf8, #1d4ed8);
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

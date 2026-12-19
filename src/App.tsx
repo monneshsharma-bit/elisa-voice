@@ -29,12 +29,19 @@ import type { SettingsTab } from './components/Modals';
 import type { LegalDocTab } from './components/LegalModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
-import { WelcomeScreen } from './components/WelcomeScreen';
+import { PromptSuggestionsGrid, WelcomeScreen } from './components/WelcomeScreen';
 import { ChatMessageList } from './components/ChatMessageList';
 import { Composer } from './components/Composer';
 import { ElisaWakeOrb } from './components/ElisaWakeOrb';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import {
+  CustomThemeConfig,
+  applyCustomThemeToDom,
+  loadCustomTheme,
+  saveCustomTheme,
+} from './lib/themeConfig';
+import { speakAnswerAloud, stopAllSpeech } from './lib/speechEngine';
 import {
   FALLBACK_PUBLIC_URL,
   apiUrl,
@@ -298,6 +305,13 @@ function WorkspaceApp() {
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
+  const [customTheme, setCustomTheme] = useState<CustomThemeConfig>(loadCustomTheme);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [wakeStatus, setWakeStatus] = useState<{
+    listening: boolean;
+    awake: boolean;
+    caption: string;
+  }>({ listening: false, awake: false, caption: 'Say "ELISA" to activate voice' });
 
   const [memories, setMemories] = useState<MemoryItem[]>(loadMemories);
   const [memoryEnabled, setMemoryEnabled] = useState<boolean>(() =>
@@ -358,12 +372,18 @@ function WorkspaceApp() {
     } else {
       root.classList.remove('dark');
     }
+    applyCustomThemeToDom(customTheme, resolvedDark);
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {
       // Ignore storage errors
     }
-  }, [theme, resolvedDark]);
+    saveCustomTheme(customTheme);
+  }, [theme, resolvedDark, customTheme]);
+
+  useEffect(() => {
+    return () => stopAllSpeech();
+  }, []);
 
   // Persist locally on every change for instant offline access
   useEffect(() => {
@@ -913,13 +933,26 @@ function WorkspaceApp() {
           saveCachedQaAnswer(lastQuestion, accumulated);
         }
 
+        const finalText = accumulated || 'No response received. Please click Regenerate.';
         updateAssistantMessage({
-          content: accumulated || 'No response received. Please click Regenerate.',
+          content: finalText,
           usage: finalUsage,
           sources: finalSources,
           webSearchUsed: finalWebSearchUsed,
           durationMs: Date.now() - startedAt,
         });
+
+        // Automatically speak ELISA's generated answer aloud in a natural voice when Voice Response is enabled
+        if (pluginSettings.speechOutput && accumulated.trim().length > 0 && !voiceAvatarOpen) {
+          speakAnswerAloud(assistantMessageId, accumulated, {
+            rate: avatarSettings.speechSpeed,
+            preferredVoiceURI: avatarSettings.preferredVoiceURI,
+            workspaceLanguage,
+            onStart: (id) => setSpeakingMessageId(id),
+            onEnd: () => setSpeakingMessageId(null),
+            onError: () => setSpeakingMessageId(null),
+          });
+        }
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           updateAssistantMessage({
@@ -945,6 +978,10 @@ function WorkspaceApp() {
       userProfile.customInstruction,
       pluginSettings.webSearch,
       pluginSettings.urlContext,
+      pluginSettings.speechOutput,
+      avatarSettings.speechSpeed,
+      avatarSettings.preferredVoiceURI,
+      voiceAvatarOpen,
       workspaceLanguage,
       memoryEnabled,
       memories,
@@ -1243,6 +1280,72 @@ function WorkspaceApp() {
     [activeConversationId]
   );
 
+  const handleEditAssistantMessage = useCallback(
+    (messageId: string, newContent: string) => {
+      if (!activeConversationId) return;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id !== activeConversationId
+            ? c
+            : {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.map((m) =>
+                  m.id === messageId ? { ...m, content: newContent } : m
+                ),
+              }
+        )
+      );
+    },
+    [activeConversationId]
+  );
+
+  const handleSaveAnswer = useCallback((msg: ChatMessage) => {
+    const content = msg.content.trim();
+    if (!content) return;
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `elisa-answer-${new Date(msg.createdAt).toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handleSpeakMessage = useCallback(
+    (id: string, text: string) => {
+      speakAnswerAloud(id, text, {
+        rate: avatarSettings.speechSpeed,
+        preferredVoiceURI: avatarSettings.preferredVoiceURI,
+        workspaceLanguage,
+        onStart: (mid) => setSpeakingMessageId(mid),
+        onEnd: () => setSpeakingMessageId(null),
+        onError: () => setSpeakingMessageId(null),
+      });
+    },
+    [avatarSettings.speechSpeed, avatarSettings.preferredVoiceURI, workspaceLanguage]
+  );
+
+  const handleStopSpeaking = useCallback(() => {
+    stopAllSpeech();
+    setSpeakingMessageId(null);
+  }, []);
+
+  const lastAssistantMessage = useMemo(() => {
+    const list = activeConversation?.messages ?? [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].role === 'assistant' && list[i].content && !list[i].error) {
+        return list[i];
+      }
+    }
+    return null;
+  }, [activeConversation]);
+
+  const handleReplayLastAnswer = useCallback(() => {
+    if (!lastAssistantMessage) return;
+    handleSpeakMessage(lastAssistantMessage.id, lastAssistantMessage.content);
+  }, [lastAssistantMessage, handleSpeakMessage]);
+
   const handleExportMarkdown = (conv: Conversation) => {
     const lines = [
       `# ${conv.title}`,
@@ -1274,7 +1377,13 @@ function WorkspaceApp() {
   };
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+    <div
+      className="flex h-dvh w-full overflow-hidden text-slate-900 dark:text-slate-100 transition-colors"
+      style={{
+        backgroundColor: 'var(--elisa-canvas-bg)',
+        backgroundImage: 'var(--elisa-canvas-gradient)',
+      }}
+    >
       <Sidebar
         isOpen={sidebarOpen}
         isMobileOpen={mobileMenuOpen}
@@ -1357,14 +1466,16 @@ function WorkspaceApp() {
             setActiveSection('chat');
             handleNewChat();
           }}
+          themeMode={theme}
+          onSetThemeMode={setTheme}
+          customTheme={customTheme}
+          onUpdateCustomTheme={setCustomTheme}
           resolvedDark={resolvedDark}
           onToggleTheme={() => setTheme(resolvedDark ? 'light' : 'dark')}
           firebaseLabel={firebaseUserEmail}
           onOpenAuth={() => setAuthOpen(true)}
           workspaceLanguage={workspaceLanguage}
           onChangeLanguage={handleChangeLanguage}
-          voiceAvatarOpen={voiceAvatarOpen}
-          onToggleVoiceAvatar={() => setVoiceAvatarOpen((v) => !v)}
         />
 
         <main className="flex min-h-0 flex-1 flex-col">
@@ -1527,9 +1638,13 @@ function WorkspaceApp() {
                     onRegenerate={() => {}}
                     onContinue={() => {}}
                     onEditPrompt={() => {}}
+                    onSaveAnswer={handleSaveAnswer}
+                    onShareAnswer={() => setShareOpen(true)}
                     onFeedback={() => {}}
                     speechOutputEnabled={pluginSettings.speechOutput}
-                    speechSpeed={avatarSettings.speechSpeed}
+                    speakingMessageId={speakingMessageId}
+                    onSpeakMessage={handleSpeakMessage}
+                    onStopSpeaking={handleStopSpeaking}
                   />
                 </>
               ) : activeConversation && activeConversation.messages.length > 0 ? (
@@ -1539,16 +1654,18 @@ function WorkspaceApp() {
                   onRegenerate={handleRegenerate}
                   onContinue={handleContinue}
                   onEditPrompt={handleEditPrompt}
+                  onEditAssistantMessage={handleEditAssistantMessage}
+                  onSaveAnswer={handleSaveAnswer}
+                  onShareAnswer={() => setShareOpen(true)}
                   onFeedback={handleFeedback}
                   speechOutputEnabled={pluginSettings.speechOutput}
-                  speechSpeed={avatarSettings.speechSpeed}
+                  speakingMessageId={speakingMessageId}
+                  onSpeakMessage={handleSpeakMessage}
+                  onStopSpeaking={handleStopSpeaking}
                 />
               ) : (
                 <div className="flex flex-1 overflow-y-auto">
-                  <WelcomeScreen
-                    userName={userProfile.name}
-                    onSelectPrompt={(prompt) => void sendMessage(prompt)}
-                  />
+                  <WelcomeScreen />
                 </div>
               )}
 
@@ -1598,13 +1715,6 @@ function WorkspaceApp() {
                 </div>
               )}
 
-              <ElisaWakeOrb
-                workspaceLanguage={workspaceLanguage}
-                paused={isStreaming || voiceAvatarOpen}
-                onTranscriptToBox={(spoken) => setComposerValue(spoken)}
-                onSubmitQuestion={(spoken) => void sendMessage(spoken, true)}
-              />
-
               <Composer
                 value={composerValue}
                 onChange={setComposerValue}
@@ -1616,10 +1726,38 @@ function WorkspaceApp() {
                 onSend={() => void sendMessage()}
                 onStop={handleStop}
                 isStreaming={isStreaming}
-                voiceDictationEnabled={pluginSettings.voiceDictation}
-                onOpenShare={() => setShareOpen(true)}
                 onOpenLegal={(tab) => setLegalTab(tab)}
+                wakeStatusCaption={wakeStatus.caption}
+                wakeAwake={wakeStatus.awake}
+                wakeMicSlot={
+                  <ElisaWakeOrb
+                    compact
+                    workspaceLanguage={workspaceLanguage}
+                    paused={isStreaming || voiceAvatarOpen || Boolean(speakingMessageId)}
+                    onTranscriptToBox={(spoken) => setComposerValue(spoken)}
+                    onSubmitQuestion={(spoken) => void sendMessage(spoken, true)}
+                    onStatusChange={setWakeStatus}
+                  />
+                }
+                autoSpeakEnabled={pluginSettings.speechOutput}
+                onToggleAutoSpeak={() =>
+                  setPluginSettings((prev) => ({
+                    ...prev,
+                    speechOutput: !prev.speechOutput,
+                  }))
+                }
+                isSpeakingResponse={Boolean(speakingMessageId)}
+                hasLastAnswer={Boolean(lastAssistantMessage)}
+                onStopSpeaking={handleStopSpeaking}
+                onReplayLastAnswer={handleReplayLastAnswer}
               />
+
+              {/* Screenshot 5: Prompt suggestion cards moved directly below the message input box */}
+              {!sharedSnapshot && (!activeConversation || activeConversation.messages.length === 0) && (
+                <PromptSuggestionsGrid
+                  onSelectPrompt={(prompt) => void sendMessage(prompt)}
+                />
+              )}
             </>
           )}
         </main>

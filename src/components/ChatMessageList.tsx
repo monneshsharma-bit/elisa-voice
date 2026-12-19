@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Bookmark,
   Check,
   Copy,
   ExternalLink,
@@ -11,6 +12,8 @@ import {
   Music,
   Pencil,
   RefreshCw,
+  RotateCcw,
+  Share2,
   Square,
   ThumbsDown,
   ThumbsUp,
@@ -26,9 +29,14 @@ interface ChatMessageListProps {
   onRegenerate: (assistantMessageId: string) => void;
   onContinue: () => void;
   onEditPrompt: (messageId: string, newContent: string) => void;
+  onEditAssistantMessage?: (messageId: string, newContent: string) => void;
+  onSaveAnswer?: (msg: ChatMessage) => void;
+  onShareAnswer?: (msg: ChatMessage) => void;
   onFeedback: (messageId: string, feedback: 'up' | 'down' | null) => void;
   speechOutputEnabled?: boolean;
-  speechSpeed?: number;
+  speakingMessageId?: string | null;
+  onSpeakMessage?: (id: string, text: string) => void;
+  onStopSpeaking?: () => void;
 }
 
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
@@ -37,27 +45,24 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onRegenerate,
   onContinue,
   onEditPrompt,
+  onEditAssistantMessage,
+  onSaveAnswer,
+  onShareAnswer,
   onFeedback,
   speechOutputEnabled = true,
-  speechSpeed = 0.97,
+  speakingMessageId = null,
+  onSpeakMessage,
+  onStopSpeaking,
 }) => {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
-  const [speakingId, setSpeakingId] = useState<string | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth' });
   }, [messages, isStreaming]);
-
-  useEffect(() => {
-    return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, []);
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -69,21 +74,21 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     }
   };
 
-  const handleSpeak = (id: string, text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (speakingId === id) {
-      window.speechSynthesis.cancel();
-      setSpeakingId(null);
-      return;
+  const handleSave = (msg: ChatMessage) => {
+    if (onSaveAnswer) {
+      onSaveAnswer(msg);
+    } else {
+      // Download cleanly as Markdown file
+      const blob = new Blob([msg.content], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `elisa-answer-${new Date(msg.createdAt).toISOString().slice(0, 10)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
-    window.speechSynthesis.cancel();
-    const cleanText = text.replace(/```[\s\S]*?```/g, 'Code block omitted.').replace(/[#*_`>$]/g, '');
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.rate = speechSpeed;
-    utterance.onend = () => setSpeakingId(null);
-    utterance.onerror = () => setSpeakingId(null);
-    setSpeakingId(id);
-    window.speechSynthesis.speak(utterance);
+    setSavedId(msg.id);
+    setTimeout(() => setSavedId(null), 2000);
   };
 
   return (
@@ -127,7 +132,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                           }}
                           className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
                         >
-                          Save & Regenerate
+                          Save &amp; Regenerate
                         </button>
                       </div>
                     </div>
@@ -170,7 +175,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     <div className="mt-1.5 flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                       <button
                         type="button"
-                        onClick={() => handleCopy(msg.id, msg.content)}
+                        onClick={() => void handleCopy(msg.id, msg.content)}
                         className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
                         title="Copy prompt"
                       >
@@ -200,129 +205,214 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             );
           }
 
+          const isEditingAssistant = editingId === msg.id;
+          const isSpeakingThis = speakingMessageId === msg.id;
+
           return (
             <div key={msg.id} className="group flex items-start gap-3.5">
-              <div className="mt-0.5 shrink-0">
+              <div className="mt-1 shrink-0">
                 <ElisaLogo size={28} />
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-display font-semibold text-slate-900 dark:text-slate-100">
-                    ELISA
-                  </span>
-                  {msg.model && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono text-[11px]">{msg.model}</span>
-                    </>
-                  )}
-                  {msg.webSearchUsed && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-400">
-                        <Globe className="h-3 w-3" />
-                        Live Web
+                {/* Running blue animated rectangular border frame around complete ELISA answer area */}
+                <div className={msg.error ? '' : 'elisa-answer-frame'}>
+                  <div className={msg.error ? '' : 'elisa-answer-frame-inner px-4 py-3.5 sm:px-5 sm:py-4'}>
+                    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-display font-semibold text-slate-900 dark:text-slate-100">
+                        ELISA
                       </span>
-                    </>
-                  )}
-                  {msg.durationMs !== undefined && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums font-mono text-[11px]">
-                        {(msg.durationMs / 1000).toFixed(1)}s
-                      </span>
-                    </>
-                  )}
-                  {msg.usage && msg.usage.totalTokens > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums font-mono text-[11px]">
-                        {msg.usage.totalTokens.toLocaleString()} tokens
-                      </span>
-                    </>
-                  )}
+                      {msg.model && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[11px]">{msg.model}</span>
+                        </>
+                      )}
+                      {msg.webSearchUsed && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-400">
+                            <Globe className="h-3 w-3" />
+                            Live Web
+                          </span>
+                        </>
+                      )}
+                      {msg.durationMs !== undefined && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums font-mono text-[11px]">
+                            {(msg.durationMs / 1000).toFixed(1)}s
+                          </span>
+                        </>
+                      )}
+                      {msg.usage && msg.usage.totalTokens > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums font-mono text-[11px]">
+                            {msg.usage.totalTokens.toLocaleString()} tokens
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {msg.error ? (
+                      <div className="rounded-xl border border-red-200 bg-red-50/80 p-3.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                          <div className="space-y-1">
+                            <p className="font-medium">Unable to generate response</p>
+                            <p className="text-xs opacity-90">{msg.error}</p>
+                          </div>
+                        </div>
+                      </div>
+                    ) : isEditingAssistant ? (
+                      <div className="space-y-2.5">
+                        <textarea
+                          value={editValue}
+                          onChange={(e) => setEditValue(e.target.value)}
+                          rows={6}
+                          autoFocus
+                          className="w-full resize-y rounded-xl border border-sky-400 bg-slate-50 p-3 text-sm leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/30 dark:border-sky-500 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            className="rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const trimmed = editValue.trim();
+                              if (trimmed && onEditAssistantMessage) {
+                                onEditAssistantMessage(msg.id, trimmed);
+                              }
+                              setEditingId(null);
+                            }}
+                            className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                          >
+                            Save Changes
+                          </button>
+                        </div>
+                      </div>
+                    ) : msg.content ? (
+                      <MarkdownRenderer content={msg.content} />
+                    ) : (
+                      <div className="flex items-center gap-2 py-2 text-sm text-slate-500 dark:text-slate-400">
+                        <span className="inline-block h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+                        <span>{msg.webSearchUsed ? 'Searching the web...' : 'Thinking...'}</span>
+                      </div>
+                    )}
+
+                    {isCurrentlyStreaming && msg.content && (
+                      <span className="mt-1 inline-block h-4 w-1.5 bg-blue-500 align-middle animate-pulse" />
+                    )}
+
+                    {msg.sources && msg.sources.length > 0 && !isCurrentlyStreaming && (
+                      <div className="mt-3.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          <Globe className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                          <span>Web Sources ({msg.sources.length})</span>
+                        </div>
+                        <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {msg.sources.map((src, i) => (
+                            <li key={src.uri}>
+                              <a
+                                href={src.uri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:border-sky-400 hover:text-sky-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300 dark:hover:border-sky-500/60 dark:hover:text-sky-300 transition-colors"
+                              >
+                                <span className="truncate">
+                                  <span className="mr-1.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                                    {i + 1}.
+                                  </span>
+                                  {src.title}
+                                </span>
+                                <ExternalLink className="h-3 w-3 shrink-0 opacity-60" />
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {msg.error ? (
-                  <div className="rounded-xl border border-red-200 bg-red-50/80 p-3.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                    <div className="flex items-start gap-2.5">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <div className="space-y-1">
-                        <p className="font-medium">Unable to generate response</p>
-                        <p className="text-xs opacity-90">{msg.error}</p>
-                      </div>
-                    </div>
-                  </div>
-                ) : msg.content ? (
-                  <MarkdownRenderer content={msg.content} />
-                ) : (
-                  <div className="flex items-center gap-2 py-2 text-sm text-slate-500 dark:text-slate-400">
-                    <span className="inline-block h-2 w-2 rounded-full bg-sky-500 animate-pulse" />
-                    <span>{msg.webSearchUsed ? 'Searching the web...' : 'Thinking...'}</span>
-                  </div>
-                )}
-
-                {isCurrentlyStreaming && msg.content && (
-                  <span className="mt-1 inline-block h-4 w-1.5 bg-sky-500 align-middle animate-pulse" />
-                )}
-
-                {msg.sources && msg.sources.length > 0 && !isCurrentlyStreaming && (
-                  <div className="mt-3.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-900/70">
-                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                      <Globe className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                      <span>Web Sources ({msg.sources.length})</span>
-                    </div>
-                    <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                      {msg.sources.map((src, i) => (
-                        <li key={src.uri}>
-                          <a
-                            href={src.uri}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:border-sky-400 hover:text-sky-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300 dark:hover:border-sky-500/60 dark:hover:text-sky-300 transition-colors"
-                          >
-                            <span className="truncate">
-                              <span className="mr-1.5 font-mono text-[10px] text-slate-400 tabular-nums">
-                                {i + 1}.
-                              </span>
-                              {src.title}
-                            </span>
-                            <ExternalLink className="h-3 w-3 shrink-0 opacity-60" />
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {!isCurrentlyStreaming && (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1 text-slate-500 dark:text-slate-400">
+                {/* Required Answer Actions directly below the answer: Copy, Save, Share, Edit (+ Voice & Regenerate) */}
+                {!isCurrentlyStreaming && !isEditingAssistant && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-slate-600 dark:text-slate-300">
                     {msg.content && (
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(msg.id, msg.content)}
-                        className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
-                        title="Copy response"
-                      >
-                        {copiedId === msg.id ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                            <span className="text-emerald-700 dark:text-emerald-400">Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(msg.id, msg.content)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium hover:border-blue-400 hover:bg-blue-50/70 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-blue-500 dark:hover:bg-blue-500/15 dark:hover:text-blue-300 transition-colors"
+                          title="Copy answer"
+                        >
+                          {copiedId === msg.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                              <span className="text-emerald-700 dark:text-emerald-400">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleSave(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium hover:border-emerald-400 hover:bg-emerald-50/70 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-emerald-500 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300 transition-colors"
+                          title="Save answer"
+                        >
+                          {savedId === msg.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                              <span className="text-emerald-700 dark:text-emerald-400">Saved</span>
+                            </>
+                          ) : (
+                            <>
+                              <Bookmark className="h-3.5 w-3.5" />
+                              <span>Save</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onShareAnswer?.(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium hover:border-sky-400 hover:bg-sky-50/70 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-sky-500 dark:hover:bg-sky-500/15 dark:hover:text-sky-300 transition-colors"
+                          title="Share answer"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                          <span>Share</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(msg.id);
+                            setEditValue(msg.content);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium hover:border-violet-400 hover:bg-violet-50/70 hover:text-violet-700 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-violet-500 dark:hover:bg-violet-500/15 dark:hover:text-violet-300 transition-colors"
+                          title="Edit answer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      </>
                     )}
 
                     <button
                       type="button"
                       onClick={() => onRegenerate(msg.id)}
-                      className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
                       title="Regenerate response"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -333,7 +423,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       <button
                         type="button"
                         onClick={onContinue}
-                        className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
                         title="Continue response"
                       >
                         <ArrowRight className="h-3.5 w-3.5" />
@@ -341,32 +431,48 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       </button>
                     )}
 
-                    {speechOutputEnabled &&
-                      msg.content &&
-                      typeof window !== 'undefined' &&
-                      'speechSynthesis' in window && (
-                      <button
-                        type="button"
-                        onClick={() => handleSpeak(msg.id, msg.content)}
-                        className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                          speakingId === msg.id
-                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
-                            : 'hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                        }`}
-                        title={speakingId === msg.id ? 'Stop reading' : 'Read aloud'}
-                      >
-                        {speakingId === msg.id ? (
-                          <>
-                            <Square className="h-3 w-3 fill-current" />
-                            <span>Stop</span>
-                          </>
-                        ) : (
-                          <>
-                            <Volume2 className="h-3.5 w-3.5" />
-                            <span>Listen</span>
-                          </>
+                    {speechOutputEnabled && msg.content && !msg.error && (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isSpeakingThis) {
+                              onStopSpeaking?.();
+                            } else {
+                              onSpeakMessage?.(msg.id, msg.content);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                            isSpeakingThis
+                              ? 'bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-300'
+                              : 'text-orange-700 hover:bg-orange-50 dark:text-orange-300 dark:hover:bg-orange-500/15'
+                          }`}
+                          title={isSpeakingThis ? 'Stop voice playback' : 'Play answer aloud'}
+                        >
+                          {isSpeakingThis ? (
+                            <>
+                              <Square className="h-3 w-3 fill-current" />
+                              <span>Stop</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="h-3.5 w-3.5" />
+                              <span>Speak</span>
+                            </>
+                          )}
+                        </button>
+                        {isSpeakingThis && (
+                          <button
+                            type="button"
+                            onClick={() => onSpeakMessage?.(msg.id, msg.content)}
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors"
+                            title="Replay spoken answer from beginning"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Replay</span>
+                          </button>
                         )}
-                      </button>
+                      </div>
                     )}
 
                     {msg.content && !msg.error && (

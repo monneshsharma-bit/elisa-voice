@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, dialog, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, ipcMain, safeStorage, session } = require('electron');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
@@ -703,6 +703,27 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     try {
       const { url, userDataEnvPath } = await startEmbeddedServer();
+      session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
+        if (
+          (permission === 'media' || permission === 'audioCapture') &&
+          requestingOrigin &&
+          requestingOrigin.startsWith(url)
+        ) {
+          return true;
+        }
+        return false;
+      });
+      session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+        const origin = details?.requestingUrl || '';
+        const isTrusted = origin.startsWith(url);
+        const isAudio =
+          permission === 'media' ||
+          permission === 'audioCapture' ||
+          (Array.isArray(details?.mediaTypes) &&
+            details.mediaTypes.length === 1 &&
+            details.mediaTypes[0] === 'audio');
+        callback(Boolean(isTrusted && isAudio));
+      });
       registerDesktopIpcHandlers(userDataEnvPath);
       createWindow(url, userDataEnvPath);
     } catch (err) {

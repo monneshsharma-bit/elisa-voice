@@ -1,7 +1,6 @@
 import React from 'react';
 import { ArrowUpRight, Code2, FileSpreadsheet, Globe, Layers } from 'lucide-react';
 import { ElisaLogo } from './ElisaLogo';
-import { isPersonalizedUserName } from '../lib/nameExtractor';
 
 interface PromptSuggestion {
   category: string;
@@ -41,66 +40,73 @@ const SUGGESTIONS: PromptSuggestion[] = [
   },
 ];
 
-interface WelcomeScreenProps {
-  userName?: string;
+export const WelcomeScreen: React.FC = () => {
+  return (
+    <div className="flex min-h-full w-full flex-col items-center justify-center px-4 py-8 sm:px-8">
+      {/* Restored ELISA-VOICE Logo Lockup above greeting */}
+      <div
+        className="mb-5 inline-flex items-center gap-3 rounded-full px-4 py-2 shadow-xs ring-1"
+        style={{
+          backgroundColor: 'var(--elisa-surface-bg)',
+          borderColor: 'var(--elisa-border-tint)',
+          boxShadow: '0 2px 12px -4px var(--elisa-primary-ring)',
+        }}
+      >
+        <ElisaLogo size={42} />
+        <span className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50">
+          ELISA-VOICE
+        </span>
+      </div>
+
+      <h1
+        className="text-center font-display text-2xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-100"
+        style={{ textWrap: 'balance' }}
+      >
+        Hi, how can I help you today?
+      </h1>
+    </div>
+  );
+};
+
+interface PromptSuggestionsGridProps {
   onSelectPrompt: (prompt: string) => void;
 }
 
-export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ userName, onSelectPrompt }) => {
-  const hasName = isPersonalizedUserName(userName);
-
+export const PromptSuggestionsGrid: React.FC<PromptSuggestionsGridProps> = ({
+  onSelectPrompt,
+}) => {
   return (
-    <div className="flex min-h-full w-full flex-col items-center px-4 py-6 sm:px-8 sm:py-8">
-      <div className="my-auto w-full max-w-4xl flex flex-col items-center text-center">
-        {/* Circular ELISA Logo */}
-        <div className="mb-5 rounded-full p-1.5 ring-1 ring-sky-500/20 bg-white shadow-sm dark:bg-slate-900 dark:ring-sky-400/20">
-          <ElisaLogo size={68} />
-        </div>
-
-        {/* Platform Heading & Tagline */}
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50">
-          ELISA-VOICE
-        </h1>
-        <p className="mt-1.5 text-sm font-medium text-sky-700 dark:text-sky-400">
-          One Platform. Unlimited Intelligence.
-        </p>
-
-        {/* Primary Greeting */}
-        <h2
-          className="mt-7 font-display text-2xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-100"
-          style={{ textWrap: 'balance' }}
-        >
-          {hasName ? `Hi ${userName}, how can I help you today?` : 'How can I help you today?'}
-        </h2>
-
-        {/* Intelligent Prompt Suggestions Grid */}
-        <div className="mt-9 grid w-full grid-cols-1 gap-3 sm:grid-cols-2 text-left">
-          {SUGGESTIONS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.title}
-                type="button"
-                onClick={() => onSelectPrompt(item.prompt)}
-                className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 text-left transition-all duration-150 hover:border-sky-400/80 hover:bg-sky-50/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:border-slate-800 dark:bg-slate-900/75 dark:hover:border-sky-500/60 dark:hover:bg-slate-800/80"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                    <Icon className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                    <span>{item.category}</span>
-                  </div>
-                  <ArrowUpRight className="h-4 w-4 text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 group-hover:text-sky-600 dark:group-hover:text-sky-400" />
+    <div className="w-full shrink-0 px-1.5 pb-3 sm:px-2.5">
+      <div className="grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-left">
+        {SUGGESTIONS.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.title}
+              type="button"
+              onClick={() => onSelectPrompt(item.prompt)}
+              className="group flex flex-col justify-between rounded-xl border px-3.5 py-3 text-left transition-all duration-150 hover:brightness-[0.98] focus-visible:outline-none focus-visible:ring-2"
+              style={{
+                backgroundColor: 'var(--elisa-surface-bg)',
+                borderColor: 'var(--elisa-border-tint)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{item.category}</span>
                 </div>
-                <div className="mt-2 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {item.title}
-                </div>
-                <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                  {item.prompt}
-                </p>
-              </button>
-            );
-          })}
-        </div>
+                <ArrowUpRight
+                  className="h-3.5 w-3.5 shrink-0 opacity-60 transition-opacity group-hover:opacity-100"
+                  style={{ color: 'var(--elisa-primary)' }}
+                />
+              </div>
+              <div className="mt-1.5 font-display text-[13px] font-semibold leading-snug text-slate-900 dark:text-slate-100">
+                {item.title}
+              </div>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

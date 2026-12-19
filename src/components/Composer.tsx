@@ -7,11 +7,12 @@ import {
   FolderOpen,
   Loader2,
   Mic,
-  MicOff,
   Music,
   Paperclip,
-  Share2,
+  RotateCcw,
   Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { Attachment } from '../types/chat';
@@ -30,20 +31,16 @@ interface ComposerProps {
   onSend: () => void;
   onStop: () => void;
   isStreaming: boolean;
-  voiceDictationEnabled?: boolean;
-  onOpenShare?: () => void;
   onOpenLegal?: (tab: LegalDocTab) => void;
-}
-
-interface SpeechRecognitionInstance {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
+  wakeMicSlot?: React.ReactNode;
+  wakeStatusCaption?: string;
+  wakeAwake?: boolean;
+  autoSpeakEnabled?: boolean;
+  onToggleAutoSpeak?: () => void;
+  isSpeakingResponse?: boolean;
+  hasLastAnswer?: boolean;
+  onStopSpeaking?: () => void;
+  onReplayLastAnswer?: () => void;
 }
 
 const MAX_FILE_BYTES = 18 * 1024 * 1024;
@@ -95,15 +92,20 @@ export const Composer: React.FC<ComposerProps> = ({
   onSend,
   onStop,
   isStreaming,
-  voiceDictationEnabled = true,
-  onOpenShare,
   onOpenLegal,
+  wakeMicSlot,
+  wakeStatusCaption,
+  wakeAwake = false,
+  autoSpeakEnabled = true,
+  onToggleAutoSpeak,
+  isSpeakingResponse = false,
+  hasLastAnswer = false,
+  onStopSpeaking,
+  onReplayLastAnswer,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
-  const [isListening, setIsListening] = useState(false);
   const [parsingFiles, setParsingFiles] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -298,51 +300,6 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const toggleVoiceInput = () => {
-    if (isListening) {
-      recognitionRef.current?.stop();
-      setIsListening(false);
-      return;
-    }
-
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionInstance;
-      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setNotice('Voice dictation requires Chrome, Edge, or Electron with microphone access.');
-      return;
-    }
-
-    const recognition = new SpeechRec();
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.lang = 'hi-IN';
-
-    recognition.onresult = (event) => {
-      const transcript = Array.from(event.results)
-        .map((r) => r[0]?.transcript ?? '')
-        .join(' ')
-        .trim();
-      if (transcript) {
-        onChange(value ? `${value.trimEnd()} ${transcript}` : transcript);
-      }
-    };
-    recognition.onerror = () => {
-      setIsListening(false);
-      setNotice('Microphone access was denied or unavailable.');
-    };
-    recognition.onend = () => {
-      setIsListening(false);
-    };
-
-    recognitionRef.current = recognition;
-    setIsListening(true);
-    recognition.start();
-  };
-
   const canSend =
     (value.trim().length > 0 || attachments.length > 0) && !parsingFiles;
 
@@ -355,6 +312,45 @@ export const Composer: React.FC<ComposerProps> = ({
   return (
     <div className="w-full shrink-0 px-1.5 pb-3 pt-1 sm:px-2.5 sm:pb-4">
       <div className="w-full">
+        {wakeStatusCaption && (
+          <div className="mb-1.5 flex items-center justify-center sm:justify-between gap-2 px-1">
+            <span
+              className={`truncate text-[11px] font-medium ${
+                wakeAwake
+                  ? 'text-indigo-700 dark:text-indigo-300'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {wakeStatusCaption}
+            </span>
+            {(isSpeakingResponse || hasLastAnswer) && (
+              <div className="hidden sm:flex shrink-0 items-center gap-1">
+                {isSpeakingResponse ? (
+                  <button
+                    type="button"
+                    onClick={onStopSpeaking}
+                    className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25 transition-colors"
+                    title="Stop spoken response"
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" />
+                    <span>Stop Voice</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onReplayLastAnswer}
+                    className="inline-flex items-center gap-1 rounded-md bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-orange-700 hover:bg-orange-100 dark:bg-orange-500/15 dark:text-orange-300 dark:hover:bg-orange-500/25 transition-colors"
+                    title="Replay last spoken answer"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    <span>Replay Voice</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {notice && (
           <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-yellow-500/30 dark:bg-yellow-500/10 dark:text-yellow-200">
             <span>{notice}</span>
@@ -381,11 +377,16 @@ export const Composer: React.FC<ComposerProps> = ({
             const dropped = Array.from(e.dataTransfer.files ?? []);
             void processBrowserFiles(dropped);
           }}
-          className={`rounded-2xl border-2 bg-white shadow-sm transition-colors focus-within:ring-2 dark:bg-slate-900 ${
+          className={`rounded-2xl border-2 shadow-sm transition-colors focus-within:ring-2 ${
             isDragOver
               ? 'border-sky-600 ring-2 ring-sky-500/25 dark:border-sky-400'
               : 'border-slate-900 focus-within:border-black focus-within:ring-slate-900/20 dark:border-slate-300 dark:focus-within:border-white dark:focus-within:ring-white/20'
           }`}
+          style={{
+            backgroundColor: 'var(--elisa-surface-bg)',
+            borderColor: isDragOver ? 'var(--elisa-primary)' : undefined,
+            boxShadow: '0 2px 14px -6px var(--elisa-primary-ring)',
+          }}
         >
           {attachments.length > 0 && (
             <div className="border-b border-slate-300 px-3 pt-2 pb-2 dark:border-slate-700">
@@ -446,12 +447,12 @@ export const Composer: React.FC<ComposerProps> = ({
               onClick={() => fileInputRef.current?.click()}
               title="Attach any file (JPG, PNG, PDF, DOC, DOCX, XLSX, MP3, MP4, etc.)"
               aria-label="Attach files"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500 via-teal-500 to-cyan-500 text-white shadow-md ring-2 ring-white/80 transition-transform hover:scale-105 hover:brightness-105 active:scale-95 disabled:opacity-50 dark:ring-slate-800"
             >
               {parsingFiles ? (
-                <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+                <Loader2 className="h-4 w-4 animate-spin text-white" />
               ) : (
-                <Paperclip className="h-4 w-4" />
+                <Paperclip className="h-4 w-4 stroke-[2.2]" />
               )}
             </button>
 
@@ -481,7 +482,7 @@ export const Composer: React.FC<ComposerProps> = ({
               placeholder={
                 isDragOver
                   ? 'Drop JPG, PNG, PDF, DOC, MP3, MP4...'
-                  : 'Message ELISA-VOICE or attach PDF / DOC / JPG / MP3 / MP4...'
+                  : 'Message ELISA-VOICE or say "ELISA"...'
               }
               aria-label="Message ELISA-VOICE"
               enterKeyHint="send"
@@ -489,34 +490,53 @@ export const Composer: React.FC<ComposerProps> = ({
               className="min-w-0 flex-1 resize-none bg-transparent py-1 text-[15px] leading-snug text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
 
-            {voiceDictationEnabled && (
-              <button
-                type="button"
-                onClick={toggleVoiceInput}
-                title={isListening ? 'Stop voice dictation' : 'Voice dictation'}
-                aria-label={isListening ? 'Stop voice dictation' : 'Start voice dictation'}
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
-                  isListening
-                    ? 'bg-amber-100 text-amber-800 dark:bg-yellow-500/20 dark:text-yellow-300'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
-                }`}
-              >
-                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-              </button>
-            )}
+            {/* Side-by-side circular microphone controls:
+                1) Blue-Indigo-Violet: Wake-word "ELISA" & Speech-to-Text input (Screenshot 1)
+                2) Amber-Orange-Rose: Natural Text-to-Speech Voice Response output (Screenshot 3) */}
+            <div className="flex shrink-0 items-center gap-2">
+              {wakeMicSlot}
 
-            {onOpenShare && (
-              <button
-                type="button"
-                onClick={onOpenShare}
-                title="Share public website or conversation"
-                aria-label="Share"
-                className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-sky-600/10 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-600/20 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 transition-colors whitespace-nowrap"
-              >
-                <Share2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Share</span>
-              </button>
-            )}
+              <div className="relative flex shrink-0 items-center justify-center">
+                {isSpeakingResponse && (
+                  <span className="pointer-events-none absolute -inset-1 rounded-full bg-gradient-to-tr from-amber-400 via-orange-500 to-rose-500 opacity-75 blur-sm animate-pulse" />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isSpeakingResponse) {
+                      onStopSpeaking?.();
+                    } else {
+                      onToggleAutoSpeak?.();
+                    }
+                  }}
+                  title={
+                    isSpeakingResponse
+                      ? 'Stop ELISA spoken response'
+                      : autoSpeakEnabled
+                        ? 'Auto voice response ON — ELISA speaks every answer aloud (click to mute)'
+                        : 'Auto voice response OFF — click to enable spoken answers'
+                  }
+                  aria-label="Voice response microphone control"
+                  aria-pressed={autoSpeakEnabled}
+                  className={`relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white shadow-md ring-2 transition-transform hover:scale-105 active:scale-95 ${
+                    isSpeakingResponse
+                      ? 'bg-gradient-to-br from-rose-500 via-orange-500 to-amber-500 ring-amber-200 scale-105'
+                      : autoSpeakEnabled
+                        ? 'bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 ring-orange-200 dark:ring-orange-400/50'
+                        : 'bg-gradient-to-br from-slate-400 to-slate-500 ring-white/80 opacity-80 dark:from-slate-600 dark:to-slate-700 dark:ring-slate-800'
+                  }`}
+                >
+                  <span className="pointer-events-none absolute inset-0.5 rounded-full bg-[radial-gradient(circle_at_30%_25%,rgba(255,255,255,0.45),transparent_60%)]" />
+                  {isSpeakingResponse ? (
+                    <Volume2 className="relative h-4 w-4 animate-pulse drop-shadow" />
+                  ) : autoSpeakEnabled ? (
+                    <Mic className="relative h-4 w-4 drop-shadow" />
+                  ) : (
+                    <VolumeX className="relative h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </div>
 
             {isStreaming ? (
               <button
@@ -524,7 +544,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 onClick={onStop}
                 aria-label="Stop generation"
                 title="Stop generation (Esc)"
-                className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition-colors"
+                className="flex h-9 shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition-colors"
               >
                 <Square className="h-3 w-3 fill-current" />
                 <span>Stop</span>
@@ -536,11 +556,12 @@ export const Composer: React.FC<ComposerProps> = ({
                 disabled={!canSend}
                 aria-label="Send message"
                 title="Send message"
-                className={`relative z-20 touch-manipulation flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-all ${
+                className={`relative z-20 touch-manipulation flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-all ${
                   canSend
-                    ? 'bg-slate-900 text-white hover:bg-black active:scale-95 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400 cursor-pointer'
+                    ? 'text-white hover:brightness-110 active:scale-95 cursor-pointer shadow-sm'
                     : 'bg-slate-200 text-slate-400 cursor-not-allowed dark:bg-slate-800 dark:text-slate-600'
                 }`}
+                style={canSend ? { backgroundColor: 'var(--elisa-primary)' } : undefined}
               >
                 <ArrowUp className="h-4 w-4 stroke-[2.2]" />
               </button>

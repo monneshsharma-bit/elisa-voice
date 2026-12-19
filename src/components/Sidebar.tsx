@@ -166,7 +166,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }`;
 
   const sidebarContent = (
-    <div className="relative flex h-full w-[272px] flex-col bg-slate-100/95 text-slate-900 border-r border-slate-200/90 dark:bg-[#0F172A] dark:text-slate-100 dark:border-slate-800/90">
+    <div
+      className="relative flex h-full w-[272px] flex-col text-slate-900 border-r dark:text-slate-100 transition-colors"
+      style={{
+        backgroundColor: 'var(--elisa-sidebar-bg)',
+        borderColor: 'var(--elisa-border-tint)',
+      }}
+    >
       {/* Header matching clean layout: Brand + Search toggle + Collapse */}
       <div className="flex items-center justify-between gap-2 px-3.5 pt-3.5 pb-2.5">
         <button
