@@ -28,10 +28,30 @@ export function apiUrl(path: string): string {
   return normalized;
 }
 
+const INVALID_NAME_WORDS = new Set([
+  'baitha', 'bitha', 'baith', 'do', 'de', 'karo', 'kar', 'karde', 'kardo', 'kare',
+  'banao', 'bana', 'banado', 'batao', 'bata', 'chahiye', 'chair', 'person', 'ek',
+  'yha', 'yaha', 'yahan', 'waha', 'wahan', 'photo', 'image', 'pic', 'picture',
+  'tasveer', 'edit', 'create', 'generate', 'make', 'draw', 'show', 'give', 'help',
+  'explain', 'please', 'pls', 'plz', 'yes', 'no', 'ok', 'okay', 'thanks', 'thank',
+  'you', 'hi', 'hello', 'hey', 'user', 'pooja', 'hai', 'hoon', 'hu', 'ko', 'me',
+  'mein', 'mai', 'main', 'par', 'pe', 'se', 'ka', 'ki', 'ke', 'and', 'or', 'the',
+  'a', 'an', 'this', 'that', 'with', 'for', 'my', 'your', 'in', 'on', 'at', 'to',
+]);
+
+export function isInvalidUserName(name?: string | null): boolean {
+  const clean = (name ?? '').trim().toLowerCase();
+  if (!clean || clean === 'workspace user' || clean === 'pooja' || clean === 'baitha do') {
+    return true;
+  }
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  // Reject if every word is a known non-name command/stop word or contains digits
+  return tokens.every((t) => INVALID_NAME_WORDS.has(t)) || /\d/.test(clean);
+}
+
 export function isPersonalizedUserName(name?: string | null): boolean {
-  const clean = (name ?? '').trim();
-  const lower = clean.toLowerCase();
-  return clean.length > 0 && lower !== 'workspace user' && lower !== 'pooja';
+  return !isInvalidUserName(name);
 }
 
 export function extractUserName(rawInput: string): string {
@@ -72,15 +92,20 @@ export function detectNameInChatMessage(message: string): string | null {
   if (!text || text.length > 90) return null;
 
   const explicitPatterns = [
-    /(?:my\s+name\s+is|call\s+me|i\s+am|i'm)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s]{1,28})/i,
-    /(?:mera\s+naam|mera\s+name|main|mai)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s]{1,28}?)(?:\s+(?:hai|hoon|hu|bol\s+rha|bol\s+rahi))?$/i,
+    // Explicit English introductions
+    /(?:^|[.,!?]\s*)(?:my\s+name\s+is|call\s+me)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s]{1,28})/i,
+    /(?:^|[.,!?]\s*)(?:i\s+am|i'm)\s+([A-Z][a-zA-Z]{1,20}(?:\s+[A-Z][a-zA-Z]{1,20}){0,2})(?:$|[.,!?])/,
+    // Explicit Hindi "mera naam / mera name"
+    /(?:^|[.,!?]\s*)(?:mera\s+naam|mera\s+name)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s]{1,28}?)(?:\s+(?:hai|hoon|hu))?(?:$|[.,!?])/i,
+    // "main/mai <Name> hoon/hu/hai/bol raha" — REQUIRES trailing self-intro verb so "chair mai baitha do" NEVER matches!
+    /(?:^|[.,!?]\s*)(?:main|mai)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s]{1,24}?)\s+(?:hoon|hu|bol\s+rha|bol\s+rahi|bol\s+raha)(?:\s+hoon|\s+hu|\s+hai)?(?:$|[.,!?])/i,
   ];
 
   for (const regex of explicitPatterns) {
     const match = text.match(regex);
     if (match?.[1]) {
       const candidate = extractUserName(match[1]);
-      if (candidate && candidate.length >= 2 && candidate.toLowerCase() !== 'user') {
+      if (candidate && candidate.length >= 2 && !isInvalidUserName(candidate)) {
         return candidate;
       }
     }

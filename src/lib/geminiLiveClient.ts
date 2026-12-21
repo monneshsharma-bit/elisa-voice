@@ -1,6 +1,7 @@
 import { WorkspaceLanguage } from '../types/chat';
 import { setElisaVocalAmplitude } from './elisaSinging';
 import { apiUrl } from './nameExtractor';
+import { getCurrentFirebaseIdToken } from './firebase';
 
 export interface GeminiLiveCallbacks {
   onReady?: (model?: string) => void;
@@ -21,7 +22,7 @@ export interface GeminiLiveController {
   sendText: (text: string) => void;
 }
 
-function buildLiveWsUrl(language: WorkspaceLanguage, userName?: string): string {
+async function buildLiveWsUrl(language: WorkspaceLanguage, userName?: string): Promise<string> {
   const httpPath = apiUrl('/api/live-voice');
   let baseHttpUrl: URL;
   if (httpPath.startsWith('http://') || httpPath.startsWith('https://')) {
@@ -33,6 +34,10 @@ function buildLiveWsUrl(language: WorkspaceLanguage, userName?: string): string 
   baseHttpUrl.searchParams.set('lang', language);
   if (userName && userName.trim()) {
     baseHttpUrl.searchParams.set('userName', userName.trim().slice(0, 48));
+  }
+  const idToken = await getCurrentFirebaseIdToken(false);
+  if (idToken) {
+    baseHttpUrl.searchParams.set('token', idToken);
   }
   return baseHttpUrl.toString();
 }
@@ -170,7 +175,7 @@ export async function connectGeminiLiveVoice(params: {
     setSpeaking(false);
   };
 
-  const wsUrl = buildLiveWsUrl(language, userName);
+  const wsUrl = await buildLiveWsUrl(language, userName);
   const ws = new WebSocket(wsUrl);
 
   const cleanup = () => {

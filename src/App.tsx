@@ -12,6 +12,8 @@ import {
   AvatarSettings,
   ChatMessage,
   Conversation,
+  GeneratedMediaItem,
+  GeneratedProjectFile,
   LibraryVisualAsset,
   MemoryItem,
   PendingMemorySuggestion,
@@ -21,6 +23,7 @@ import {
   SidebarPrefs,
   ThemePreference,
   TokenUsage,
+  ToolActionId,
   UserProfile,
   WebSource,
   WorkspaceLanguage,
@@ -35,6 +38,12 @@ import { Composer } from './components/Composer';
 import { ElisaWakeOrb } from './components/ElisaWakeOrb';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { WelcomeGateModal } from './components/WelcomeGateModal';
+import { LoginRequiredModal } from './components/LoginRequiredModal';
+import { GuestReminderBanner } from './components/GuestReminderBanner';
+import { ToolsMenu, TOOL_MENU_OPTIONS } from './components/ToolsMenu';
+import { DocumentCreatorModal } from './components/DocumentCreatorModal';
+import { ArtifactPreviewModal } from './components/ArtifactPreviewModal';
 import {
   CustomThemeConfig,
   applyCustomThemeToDom,
@@ -46,8 +55,22 @@ import {
   FALLBACK_PUBLIC_URL,
   apiUrl,
   detectNameInChatMessage,
+  isInvalidUserName,
   isPersonalizedUserName,
 } from './lib/nameExtractor';
+import {
+  ActiveImageRef,
+  classifyChatIntent,
+  findLatestActiveImage,
+  findOriginalUploadedImage,
+  resolveImageUrlToDataUrl,
+} from './lib/imageIntent';
+import {
+  finalizeAndValidateEditedImage,
+  prepareLocalizedEditMask,
+  runFreeClientImageEngine,
+} from './lib/freeImageEngine';
+import { executeSmartFreeEdit } from './lib/executeSmartFreeEdit';
 import { loadAvatarSettings, saveAvatarSettings } from './lib/avatarSettings';
 import { getInstantLocalAnswer, saveCachedQaAnswer } from './lib/instantAnswer';
 import {
@@ -105,10 +128,12 @@ const LegalModal = lazy(() =>
 );
 import {
   getAppCheckHeader,
+  getAuthHeaders,
   subscribeFirebaseAuth,
   syncFirebaseUserAccount,
   testConnection,
 } from './lib/firebase';
+import { extractCodeProjectFiles } from './lib/documentGenerator';
 
 const CONVERSATIONS_KEY = 'elisa-conversations-v1';
 const PROFILE_KEY = 'elisa-profile-v1';
@@ -118,6 +143,8 @@ const VISUALS_KEY = 'elisa-visuals-v1';
 const SCHEDULED_KEY = 'elisa-scheduled-v1';
 const PLUGINS_KEY = 'elisa-plugins-v1';
 const SIDEBAR_PREFS_KEY = 'elisa-sidebar-prefs-v1';
+const GUEST_ACCEPTED_KEY = 'elisa-guest-accepted-v1';
+const PROTECTED_SECTIONS = new Set<ActiveSection>(['images', 'maps', 'jobs']);
 
 const DEFAULT_PLUGINS: PluginSettings = {
   webSearch: true,
@@ -211,7 +238,7 @@ function loadConversations(): Conversation[] {
 
 function sanitizeUserProfile(profile: UserProfile): UserProfile {
   const cleanName = (profile.name ?? '').trim();
-  if (!cleanName || cleanName.toLowerCase() === 'pooja') {
+  if (!cleanName || isInvalidUserName(cleanName)) {
     return { ...profile, name: DEFAULT_PROFILE.name };
   }
   return profile;
@@ -304,6 +331,42 @@ function WorkspaceApp() {
   });
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
+  const [firebaseUserName, setFirebaseUserName] = useState<string | null>(null);
+  const [firebaseUserPhoto, setFirebaseUserPhoto] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [guestModeAccepted, setGuestModeAccepted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(GUEST_ACCEPTED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [loginPrompt, setLoginPrompt] = useState<{ open: boolean; featureLabel?: string }>({
+    open: false,
+  });
+  const [inlineBannerDismissed, setInlineBannerDismissed] = useState(false);
+  const [guestToastOpen, setGuestToastOpen] = useState(false);
+  const [guestTextCount, setGuestTextCount] = useState(0);
+  const [activeTool, setActiveTool] = useState<ToolActionId | null>(null);
+  const [activeEditImage, setActiveEditImage] = useState<ActiveImageRef | null>(null);
+  const [studioHandoff, setStudioHandoff] = useState<{ dataUrl: string; prompt?: string; nonce: number } | null>(null);
+  const editSessionByConvRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    setActiveEditImage(null);
+  }, [activeConversationId]);
+  const [docCreatorState, setDocCreatorState] = useState<{
+    open: boolean;
+    title: string;
+    content: string;
+  }>({ open: false, title: 'ELISA-VOICE Document', content: '' });
+  const [previewProjectState, setPreviewProjectState] = useState<{
+    open: boolean;
+    title: string;
+    files: GeneratedProjectFile[];
+  }>({ open: false, title: 'Generated Project', files: [] });
+  const pendingActionRef = useRef<(() => void) | null>(null);
+  const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
   const [customTheme, setCustomTheme] = useState<CustomThemeConfig>(loadCustomTheme);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
@@ -481,16 +544,58 @@ function WorkspaceApp() {
       const verified = Boolean(user && user.emailVerified);
       setFirebaseUid(verified && user ? user.uid : null);
       setFirebaseUserEmail(verified && user ? user.email ?? null : null);
-      if (
-        verified &&
-        user?.displayName &&
-        user.displayName.trim().toLowerCase() !== 'pooja' &&
-        !isPersonalizedUserName(userProfile.name)
-      ) {
-        setUserProfile((prev) => ({ ...prev, name: user.displayName || prev.name }));
+      setFirebaseUserName(verified && user ? user.displayName ?? null : null);
+      setFirebaseUserPhoto(verified && user ? user.photoURL ?? null : null);
+      setAuthReady(true);
+      if (verified && user) {
+        setLoginPrompt({ open: false });
+        setGuestToastOpen(false);
+        if (pendingActionRef.current) {
+          const fn = pendingActionRef.current;
+          pendingActionRef.current = null;
+          window.setTimeout(() => fn(), 120);
+        }
+        if (
+          user.displayName &&
+          user.displayName.trim().toLowerCase() !== 'pooja' &&
+          !isPersonalizedUserName(userProfile.name)
+        ) {
+          setUserProfile((prev) => ({ ...prev, name: user.displayName || prev.name }));
+        }
       }
     });
     return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Periodic gentle reminder toast for extended Guest Mode sessions (every 8 minutes)
+  useEffect(() => {
+    if (firebaseUid || !guestModeAccepted) return;
+    const timer = window.setInterval(() => {
+      setGuestToastOpen(true);
+    }, 8 * 60_000);
+    return () => window.clearInterval(timer);
+  }, [firebaseUid, guestModeAccepted]);
+
+  const isAuthenticated = Boolean(firebaseUid);
+
+  const requireAuth = useCallback(
+    (featureLabel: string, resumeAction?: () => void): boolean => {
+      if (firebaseUid) return true;
+      pendingActionRef.current = resumeAction ?? null;
+      setLoginPrompt({ open: true, featureLabel });
+      return false;
+    },
+    [firebaseUid]
+  );
+
+  const handleContinueAsGuest = useCallback(() => {
+    setGuestModeAccepted(true);
+    try {
+      localStorage.setItem(GUEST_ACCEPTED_KEY, '1');
+    } catch {
+      // Ignore storage failure
+    }
   }, []);
 
   useEffect(() => {
@@ -788,7 +893,10 @@ function WorkspaceApp() {
         modelToUse === 'gemini-3.1-flash-lite' ? 'gemini-3.5-flash-lite' : modelToUse;
 
       try {
-        const appCheckHeaders = await getAppCheckHeader();
+        const [appCheckHeaders, authHeaders] = await Promise.all([
+          getAppCheckHeader(),
+          getAuthHeaders(),
+        ]);
         const recentHistory = historyForApi
           .filter((m) => !m.error)
           .slice(-10);
@@ -853,6 +961,7 @@ function WorkspaceApp() {
             headers: {
               'Content-Type': 'application/json',
               ...appCheckHeaders,
+              ...authHeaders,
             },
             signal: controller.signal,
             body: requestPayload,
@@ -893,6 +1002,7 @@ function WorkspaceApp() {
               headers: {
                 'Content-Type': 'application/json',
                 ...appCheckHeaders,
+                ...authHeaders,
               },
               signal: controller.signal,
               body: requestPayload,
@@ -914,11 +1024,13 @@ function WorkspaceApp() {
 
         if (!response.ok) {
           let errorText = `Request failed (${response.status})`;
+          let errorCode = '';
           try {
             const contentType = (response.headers.get('content-type') || '').toLowerCase();
             if (contentType.includes('application/json')) {
-              const errJson = (await response.json()) as { error?: string };
+              const errJson = (await response.json()) as { error?: string; code?: string };
               if (errJson.error) errorText = errJson.error;
+              if (errJson.code) errorCode = errJson.code;
             } else if (response.status === 413) {
               errorText =
                 'Attached file is too large for the hosting request limit (~4 MB on Netlify). Please attach a smaller or compressed file.';
@@ -931,6 +1043,9 @@ function WorkspaceApp() {
             }
           } catch {
             // Use default status message
+          }
+          if (response.status === 401 && errorCode === 'AUTH_REQUIRED') {
+            setLoginPrompt({ open: true, featureLabel: 'Uploads & Advanced AI Tools' });
           }
           updateAssistantMessage({ error: errorText });
           return;
@@ -1098,6 +1213,23 @@ function WorkspaceApp() {
       if (!text && currentAttachments.length === 0) return;
       if (isStreaming) return;
 
+      // Enforce guest text-only restriction client-side (also enforced server-side)
+      if (currentAttachments.length > 0 && !isAuthenticated) {
+        requireAuth('File & Image Uploads');
+        return;
+      }
+
+      // Gentle reminder toast every 4 guest text messages
+      if (!isAuthenticated) {
+        setGuestTextCount((prev) => {
+          const next = prev + 1;
+          if (next % 4 === 0) {
+            setGuestToastOpen(true);
+          }
+          return next;
+        });
+      }
+
       const detectedName = detectNameInChatMessage(text);
       if (detectedName) {
         handleUpdateUserName(detectedName);
@@ -1179,6 +1311,492 @@ function WorkspaceApp() {
         return;
       }
 
+      // AI-Powered 7-way Multimodal Intent Routing (directly inside normal ELISA Chat — no separate Studio needed!)
+      const toolForSend = overridePrompt ? null : activeTool;
+      const historyWithoutCurrent = nextHistory.slice(0, -1);
+      const latestActiveRef = activeEditImage || findLatestActiveImage(historyWithoutCurrent);
+
+      const classified = !toolForSend
+        ? await classifyChatIntent({
+            text,
+            currentAttachments,
+            historyWithoutCurrent,
+            activeImage: latestActiveRef,
+          })
+        : null;
+
+      const isImageIntent =
+        classified &&
+        (classified.intent === 'image_generate' ||
+          classified.intent === 'image_edit' ||
+          classified.intent === 'image_explain_and_edit' ||
+          classified.intent === 'image_followup_edit');
+
+      if (isImageIntent && !isAuthenticated) {
+        requireAuth(
+          classified.intent === 'image_generate' ? 'Create Image' : 'Edit Image'
+        );
+        return;
+      }
+
+      const resolvedTool: ToolActionId | null =
+        toolForSend ||
+        (classified
+          ? classified.intent === 'image_generate'
+            ? 'create-image'
+            : classified.intent === 'image_edit' ||
+                classified.intent === 'image_explain_and_edit' ||
+                classified.intent === 'image_followup_edit'
+              ? 'edit-image'
+              : null
+          : null);
+
+      if (
+        resolvedTool &&
+        isAuthenticated &&
+        (resolvedTool === 'create-image' ||
+          resolvedTool === 'edit-image' ||
+          resolvedTool === 'create-video' ||
+          resolvedTool === 'generate-audio' ||
+          resolvedTool === 'deep-research')
+      ) {
+        const updateMsg = (patch: Partial<ChatMessage>) => {
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id !== targetConversationId
+                ? c
+                : {
+                    ...c,
+                    updatedAt: Date.now(),
+                    messages: c.messages.map((m) =>
+                      m.id === assistantMsg.id ? { ...m, ...patch } : m
+                    ),
+                  }
+            )
+          );
+        };
+        setIsStreaming(true);
+        setActiveTool(null);
+        const startedAt = Date.now();
+        try {
+          const authHeaders = await getAuthHeaders();
+          if (resolvedTool === 'create-image' || resolvedTool === 'edit-image') {
+            const attachedImgs = currentAttachments.filter((a) => a.isImage);
+            const isEdit = resolvedTool === 'edit-image';
+            const explainAndEdit = classified?.intent === 'image_explain_and_edit';
+
+            let primaryImageDataUrl: string | undefined;
+            let primaryMimeType: string | undefined;
+            let referenceImages: Array<{ dataUrl: string; mimeType?: string }> = [];
+
+            if (isEdit) {
+              if (attachedImgs.length > 0) {
+                primaryImageDataUrl = attachedImgs[0].content;
+                primaryMimeType = attachedImgs[0].mimeType;
+                referenceImages = attachedImgs.slice(1, 4).map((a) => ({
+                  dataUrl: a.content,
+                  mimeType: a.mimeType,
+                }));
+              } else if (classified?.preferOriginalUpload) {
+                const origRef = findOriginalUploadedImage(historyWithoutCurrent) || latestActiveRef;
+                if (origRef) {
+                  primaryImageDataUrl = origRef.dataUrl;
+                  primaryMimeType = origRef.mimeType;
+                }
+              } else if (latestActiveRef) {
+                primaryImageDataUrl = latestActiveRef.dataUrl;
+                primaryMimeType = latestActiveRef.mimeType;
+              }
+            }
+
+            if (isEdit && !primaryImageDataUrl) {
+              throw new Error(
+                'Please upload an image to edit or click "Continue Editing" on an image in this chat.'
+              );
+            }
+
+            const imgPrompt = classified?.prompt || text;
+            const targetAspect = classified?.aspectRatio || '1:1';
+            const targetStyle = classified?.style || 'Photorealistic';
+
+            // Step 0 (Edit Mode): Try Smart Direct Free Edit right inside Chat (₹0 cost, 100% identity safe)!
+            let maskPlan: Awaited<ReturnType<typeof prepareLocalizedEditMask>> | null = null;
+            if (isEdit && primaryImageDataUrl) {
+              const smartRes = await executeSmartFreeEdit({
+                instruction: imgPrompt,
+                sourceDataUrl: primaryImageDataUrl,
+                originalDataUrl: primaryImageDataUrl,
+                mimeType: primaryMimeType,
+                secondaryImageDataUrl: referenceImages[0]?.dataUrl,
+                authHeaders,
+                onStatus: (status) => updateMsg({ content: status }),
+              });
+
+              if (smartRes.status === 'edited') {
+                const mediaItem: GeneratedMediaItem = {
+                  id: createId(),
+                  kind: 'image',
+                  title: smartRes.label,
+                  mimeType: smartRes.mimeType,
+                  dataUrl: smartRes.dataUrl,
+                  model: smartRes.engineUsed,
+                };
+                setActiveEditImage({
+                  dataUrl: mediaItem.dataUrl,
+                  mimeType: mediaItem.mimeType,
+                  title: mediaItem.title,
+                });
+                setLibraryVisuals((prev) => [
+                  {
+                    id: `vis-${mediaItem.id}`,
+                    title: mediaItem.title,
+                    prompt: imgPrompt,
+                    style: targetStyle,
+                    aspectRatio: targetAspect,
+                    imageDataUrl: mediaItem.dataUrl,
+                    engineUsed: mediaItem.model,
+                    createdAt: Date.now(),
+                  },
+                  ...prev,
+                ]);
+                updateMsg({
+                  model: smartRes.engineUsed,
+                  content: `Edited image for: **${text}**\n\n_${smartRes.message}_`,
+                  media: [mediaItem],
+                  toolUsed: 'edit-image',
+                  durationMs: Date.now() - startedAt,
+                });
+                return;
+              }
+
+              if (smartRes.status === 'needs-composite-photo') {
+                updateMsg({
+                  model: 'free-vision-composite',
+                  content: `${smartRes.reason}\n\n**Do free tarike (₹0 cost, bina kisi error ke):**\n1. Isi chat mein **room photo + kisi person ki photo dono saath attach** karke dubara bhejein — ELISA automatically chair par place kar degi.\n2. Ya niche **Open in Local Free Editor (₹0)** button dabayein — chair already detected hai, bas person ki photo select karke position/size set karein.`,
+                  toolUsed: 'edit-image',
+                  durationMs: Date.now() - startedAt,
+                });
+                return;
+              }
+
+              if (smartRes.status === 'needs-mask') {
+                updateMsg({
+                  model: 'local-free-editor',
+                  content: `${smartRes.message}\n\nClick **Open in Local Free Editor (₹0)** below to paint the exact region with the Mask Brush.`,
+                  toolUsed: 'edit-image',
+                  durationMs: Date.now() - startedAt,
+                });
+                return;
+              }
+
+              // Only generative-only requests proceed to Gemini Image API check
+              updateMsg({
+                content: 'Source Image Lock: locating exact target region and generating preservation mask...',
+              });
+              maskPlan = await prepareLocalizedEditMask({
+                sourceImageDataUrl: primaryImageDataUrl,
+                mimeType: primaryMimeType,
+                instruction: imgPrompt,
+                authHeaders,
+              });
+            } else {
+              updateMsg({
+                content: 'Preparing high-quality free image generation...',
+              });
+            }
+
+            const existingEditSessionId = editSessionByConvRef.current[targetConversationId];
+
+            const res = await fetch(apiUrl('/api/images/studio'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({
+                mode: isEdit ? 'edit' : 'generate',
+                engine: 'auto',
+                prompt: imgPrompt,
+                imageDataUrl: primaryImageDataUrl,
+                mimeType: primaryMimeType,
+                maskDataUrl: maskPlan?.maskDataUrl,
+                editScope: maskPlan?.editScope,
+                hasHuman: maskPlan?.hasHuman,
+                targetObject: maskPlan?.targetObject,
+                editPrompt: maskPlan?.editPrompt,
+                editSessionId: isEdit ? existingEditSessionId : undefined,
+                referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
+                style: targetStyle,
+                aspectRatio: targetAspect,
+                explainAndEdit,
+                explanationQuery: classified?.explanationQuery,
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              title?: string;
+              imageDataUrl?: string;
+              usedHardMask?: boolean;
+              editSessionId?: string;
+              needsClientHfRender?: boolean;
+              sourceImageLock?: boolean;
+              allowTextToImageFallback?: boolean;
+              enhancedPrompt?: string;
+              editInstruction?: string;
+              retryPrompt?: string;
+              verifyRequirement?: string;
+              hfWidth?: number;
+              hfHeight?: number;
+              clientFallbackUrl?: string;
+              mimeType?: string;
+              engineUsed?: string;
+              explanation?: string;
+              notice?: string;
+              localToolHint?: string;
+              error?: string;
+            };
+            let resolvedDataUrl = data.imageDataUrl;
+            let resolvedMimeType = data.mimeType || 'image/png';
+            let usedEngine = data.engineUsed || (isEdit ? 'gemini-nano-banana-3' : 'free-ai-flux');
+            let resolvedNotice = data.notice;
+
+            if (isEdit && data.editSessionId) {
+              editSessionByConvRef.current[targetConversationId] = data.editSessionId;
+            }
+
+            if (resolvedDataUrl && isEdit && primaryImageDataUrl) {
+              // Step 2 (Server Gemini Edit): Composite onto original pixels outside mask + verify side-by-side identity!
+              updateMsg({
+                content: 'Blending edited region onto original pixels and verifying identity...',
+              });
+              const validation = await finalizeAndValidateEditedImage({
+                sourceImageDataUrl: primaryImageDataUrl,
+                editedImageDataUrl: resolvedDataUrl,
+                maskDataUrl: maskPlan?.maskDataUrl,
+                editScope: maskPlan?.editScope || 'localized',
+                hasHuman: maskPlan?.hasHuman ?? true,
+                requirement: maskPlan?.verificationChecklist || imgPrompt,
+                authHeaders,
+                skipMaskComposite: Boolean(data.usedHardMask) && maskPlan?.editScope === 'global',
+              });
+              if (!validation.accepted) {
+                throw new Error(
+                  `Source Image Lock rejected the edited output to protect your original photo. ${
+                    !validation.samePersonIdentity
+                      ? 'The result altered or replaced the original person.'
+                      : validation.reason || 'Validation failed.'
+                  }`
+                );
+              }
+              resolvedDataUrl = validation.finalDataUrl;
+              resolvedMimeType = 'image/png';
+              const pct = validation.pixelMetrics?.protectedPreservedPct;
+              resolvedNotice =
+                maskPlan?.maskDataUrl && pct !== undefined
+                  ? `Source Image Locked (${pct}% protected pixels preserved · identity verified).`
+                  : 'Source Image Locked (identity verified against original photo).';
+            } else if (!resolvedDataUrl && !isEdit && data.needsClientHfRender && data.enhancedPrompt) {
+              const clientRes = await runFreeClientImageEngine({
+                isEdit: false,
+                allowTextToImageFallback: data.allowTextToImageFallback !== false,
+                enhancedPrompt: data.enhancedPrompt,
+                retryPrompt: data.retryPrompt,
+                verifyRequirement: data.verifyRequirement,
+                clientFallbackUrl: data.clientFallbackUrl,
+                width: data.hfWidth || 768,
+                height: data.hfHeight || 768,
+                authHeaders,
+                onStatus: (status) => updateMsg({ content: status }),
+              });
+              resolvedDataUrl = clientRes.imageDataUrl;
+              resolvedMimeType = clientRes.mimeType;
+              usedEngine = clientRes.engineUsed;
+              resolvedNotice = clientRes.notice;
+            } else if (!resolvedDataUrl && !isEdit && data.clientFallbackUrl) {
+              resolvedDataUrl = await resolveImageUrlToDataUrl(data.clientFallbackUrl);
+            }
+            if (!res.ok || !resolvedDataUrl) {
+              if (isEdit && (res.status === 429 || res.status === 503)) {
+                updateMsg({
+                  model: 'local-free-editor',
+                  content: `Yeh generative AI edit (jaise sunglasses hatana ya naya face synthesize karna) Free Tier Gemini image quota **limit: 0** ki wajah se cloud par available nahi hai — aapki original photo bilkul safe hai.\n\n**Abhi ₹0 mein directly kya kar sakte hain:**\n- Photo attach karke likhein: **"change shirt color to blue"**, **"remove text at top"**, **"blur background"**, **"brighter"**, **"remove background"**, **"upscale 2x"**, **"crop 1:1"**, ya **"add text \\"Monesh\\""**\n- Ya niche **Open in Local Free Editor (₹0)** button dabayein (Mask Brush, Heal, Photo Layer Composite, BG Cutout, Crop & Upscale sab free hai).`,
+                  toolUsed: 'edit-image',
+                  durationMs: Date.now() - startedAt,
+                });
+                return;
+              }
+              const hint = data.localToolHint ? `\n\n${data.localToolHint}` : '';
+              throw new Error(
+                (data.error ||
+                  (isEdit
+                    ? 'Source Image Lock: No compatible Gemini editing model is available on this account tier. Your original photograph is preserved untouched.'
+                    : `Image generation failed (${res.status}).`)) + hint
+              );
+            }
+            const mediaItem: GeneratedMediaItem = {
+              id: createId(),
+              kind: 'image',
+              title: data.title || imgPrompt.slice(0, 60),
+              mimeType: resolvedMimeType,
+              dataUrl: resolvedDataUrl,
+              model: usedEngine,
+            };
+            // Save validated edited image as active source for consecutive multi-turn edits!
+            setActiveEditImage({
+              dataUrl: mediaItem.dataUrl,
+              mimeType: mediaItem.mimeType,
+              title: mediaItem.title,
+            });
+            setLibraryVisuals((prev) => [
+              {
+                id: `vis-${mediaItem.id}`,
+                title: mediaItem.title,
+                prompt: imgPrompt,
+                style: targetStyle,
+                aspectRatio: targetAspect,
+                imageDataUrl: mediaItem.dataUrl,
+                engineUsed: mediaItem.model,
+                createdAt: Date.now(),
+              },
+              ...prev,
+            ]);
+            const headingLine = isEdit
+              ? `Edited image for: **${text}**`
+              : `Generated image for: **${text}**`;
+            const bodyText = data.explanation
+              ? `${data.explanation}\n\n${headingLine}`
+              : headingLine;
+            updateMsg({
+              model: usedEngine,
+              content: bodyText + (resolvedNotice ? `\n\n_${resolvedNotice}_` : ''),
+              media: [mediaItem],
+              toolUsed: resolvedTool,
+              durationMs: Date.now() - startedAt,
+            });
+          } else if (resolvedTool === 'create-video') {
+            const res = await fetch(apiUrl('/api/video/generate'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({ prompt: text, aspectRatio: '16:9', durationSec: 5 }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              videoDataUrl?: string;
+              mimeType?: string;
+              model?: string;
+              error?: string;
+            };
+            if (!res.ok || !data.videoDataUrl) {
+              throw new Error(data.error || `Video generation failed (${res.status}).`);
+            }
+            updateMsg({
+              content: `Generated video for: **${text}**`,
+              media: [
+                {
+                  id: createId(),
+                  kind: 'video',
+                  title: text.slice(0, 60),
+                  mimeType: data.mimeType || 'video/mp4',
+                  dataUrl: data.videoDataUrl,
+                  model: data.model || 'gemini-omni-1.2-flash',
+                },
+              ],
+              toolUsed: 'create-video',
+              durationMs: Date.now() - startedAt,
+            });
+          } else if (resolvedTool === 'generate-audio') {
+            const res = await fetch(apiUrl('/api/audio/tts'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({ text, voiceName: 'kore' }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              audioDataUrl?: string;
+              mimeType?: string;
+              model?: string;
+              error?: string;
+            };
+            if (!res.ok || !data.audioDataUrl) {
+              throw new Error(data.error || `Audio generation failed (${res.status}).`);
+            }
+            updateMsg({
+              content: `Synthesized spoken audio narration for:\n\n> ${text}`,
+              media: [
+                {
+                  id: createId(),
+                  kind: 'audio',
+                  title: text.slice(0, 48),
+                  mimeType: data.mimeType || 'audio/wav',
+                  dataUrl: data.audioDataUrl,
+                  model: data.model || 'gemini-3.8-flash-lite-tts',
+                },
+              ],
+              toolUsed: 'generate-audio',
+              durationMs: Date.now() - startedAt,
+            });
+          } else if (resolvedTool === 'deep-research') {
+            updateMsg({ webSearchUsed: true, toolUsed: 'deep-research' });
+            const res = await fetch(apiUrl('/api/deep-research'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({ query: text, language: workspaceLanguage }),
+            });
+            if (!res.ok) {
+              const errData = (await res.json().catch(() => ({}))) as { error?: string };
+              throw new Error(errData.error || `Deep Research failed (${res.status}).`);
+            }
+            const reader = res.body?.getReader();
+            if (!reader) throw new Error('Deep Research stream unavailable.');
+            const dec = new TextDecoder();
+            let buf = '';
+            let acc = '';
+            let sources: WebSource[] | undefined;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const lines = buf.split('\n');
+              buf = lines.pop() ?? '';
+              for (const ln of lines) {
+                const t = ln.trim();
+                if (!t.startsWith('data:')) continue;
+                try {
+                  const frame = JSON.parse(t.slice(5).trim()) as {
+                    text?: string;
+                    sources?: WebSource[];
+                    error?: string;
+                  };
+                  if (frame.error) throw new Error(frame.error);
+                  if (frame.text) {
+                    acc += frame.text;
+                    updateMsg({ content: acc, webSearchUsed: true });
+                  }
+                  if (Array.isArray(frame.sources) && frame.sources.length > 0) {
+                    sources = frame.sources;
+                  }
+                } catch {
+                  // Ignore partial SSE chunk
+                }
+              }
+            }
+            updateMsg({
+              content: acc || 'Deep Research returned an empty report.',
+              sources,
+              webSearchUsed: true,
+              toolUsed: 'deep-research',
+              durationMs: Date.now() - startedAt,
+            });
+          }
+        } catch (err) {
+          updateMsg({
+            error: err instanceof Error ? err.message : 'Tool request failed.',
+            durationMs: Date.now() - startedAt,
+          });
+        } finally {
+          setIsStreaming(false);
+        }
+        return;
+      }
+
+      if (toolForSend === 'generate-code') {
+        setActiveTool(null);
+      }
+
       await streamAssistantReply(
         targetConversationId,
         nextHistory,
@@ -1190,14 +1808,72 @@ function WorkspaceApp() {
       composerValue,
       attachments,
       isStreaming,
+      isAuthenticated,
+      requireAuth,
+      activeTool,
+      activeEditImage,
       selectedModel,
       activeConversationId,
       conversations,
       userProfile.name,
+      workspaceLanguage,
       streamAssistantReply,
       handleUpdateUserName,
-      pluginSettings.webSearch,
+      memoryEnabled,
+      memories,
     ]
+  );
+
+  const handleSelectTool = useCallback(
+    (tool: ToolActionId) => {
+      const option = TOOL_MENU_OPTIONS.find((o) => o.id === tool);
+      const label = option?.label || tool;
+      if (
+        !requireAuth(label, () => {
+          handleSelectTool(tool);
+        })
+      ) {
+        return;
+      }
+      if (tool === 'upload-files' || tool === 'analyze-image' || tool === 'data-analysis') {
+        if (tool === 'analyze-image' && !composerValue.trim()) {
+          setComposerValue('Analyze this image in detail: ');
+        } else if (tool === 'data-analysis' && !composerValue.trim()) {
+          setComposerValue('Analyze this spreadsheet/data and summarize key insights: ');
+        }
+        composerFileInputRef.current?.click();
+        return;
+      }
+      if (tool === 'create-documents') {
+        const latestMsg = [...(activeConversation?.messages ?? [])]
+          .reverse()
+          .find((m) => m.role === 'assistant' && m.content && !m.error);
+        setDocCreatorState({
+          open: true,
+          title: 'ELISA-VOICE Document',
+          content: latestMsg?.content || '',
+        });
+        return;
+      }
+      if (tool === 'edit-image') {
+        setActiveTool('edit-image');
+        if (!attachments.some((a) => a.isImage)) {
+          composerFileInputRef.current?.click();
+        }
+        return;
+      }
+      if (tool === 'generate-code') {
+        setActiveTool('generate-code');
+        if (!composerValue.trim()) {
+          setComposerValue(
+            'Build a clean responsive HTML/CSS/JS web app in labeled code blocks (```html index.html): '
+          );
+        }
+        return;
+      }
+      setActiveTool(tool);
+    },
+    [requireAuth, composerValue, activeConversation, attachments]
   );
 
   const runScheduledTask = useCallback(
@@ -1280,14 +1956,16 @@ function WorkspaceApp() {
       const idx = activeConversation.messages.findIndex((m) => m.id === assistantMessageId);
       if (idx <= 0) return;
 
+      const prevAssistant = activeConversation.messages[idx];
       const historyBeforeAssistant = activeConversation.messages.slice(0, idx);
+      const prevUserMsg = [...historyBeforeAssistant].reverse().find((m) => m.role === 'user');
       const newAssistantId = createId();
       const replacementMsg: ChatMessage = {
         id: newAssistantId,
         role: 'assistant',
         content: '',
         createdAt: Date.now(),
-        model: selectedModel,
+        model: prevAssistant?.model || selectedModel,
         webSearchUsed: true,
         feedback: null,
       };
@@ -1303,6 +1981,252 @@ function WorkspaceApp() {
               }
         )
       );
+
+      // Re-run real image generation / editing directly when regenerating an image message!
+      if (
+        prevUserMsg &&
+        (prevAssistant?.toolUsed === 'create-image' || prevAssistant?.toolUsed === 'edit-image')
+      ) {
+        const isEdit = prevAssistant.toolUsed === 'edit-image';
+        const attachedImgs = prevUserMsg.attachments?.filter((a) => a.isImage) ?? [];
+        const fallbackRef = isEdit
+          ? findLatestActiveImage(historyBeforeAssistant.slice(0, -1))
+          : null;
+        const primaryDataUrl = attachedImgs[0]?.content || fallbackRef?.dataUrl;
+        const primaryMime = attachedImgs[0]?.mimeType || fallbackRef?.mimeType;
+        const updateMsg = (patch: Partial<ChatMessage>) => {
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id !== activeConversation.id
+                ? c
+                : {
+                    ...c,
+                    updatedAt: Date.now(),
+                    messages: c.messages.map((m) =>
+                      m.id === newAssistantId ? { ...m, ...patch } : m
+                    ),
+                  }
+            )
+          );
+        };
+        setIsStreaming(true);
+        const startedAt = Date.now();
+        try {
+          const authHeaders = await getAuthHeaders();
+          let maskPlan: Awaited<ReturnType<typeof prepareLocalizedEditMask>> | null = null;
+          if (isEdit && primaryDataUrl) {
+            const smartRes = await executeSmartFreeEdit({
+              instruction: prevUserMsg.content,
+              sourceDataUrl: primaryDataUrl,
+              originalDataUrl: primaryDataUrl,
+              mimeType: primaryMime,
+              secondaryImageDataUrl: attachedImgs.length > 1 ? attachedImgs[1].content : undefined,
+              authHeaders,
+              onStatus: (status) => updateMsg({ content: status }),
+            });
+            if (smartRes.status === 'edited') {
+              const mediaItem: GeneratedMediaItem = {
+                id: createId(),
+                kind: 'image',
+                title: smartRes.label,
+                mimeType: smartRes.mimeType,
+                dataUrl: smartRes.dataUrl,
+                model: smartRes.engineUsed,
+              };
+              setActiveEditImage({
+                dataUrl: mediaItem.dataUrl,
+                mimeType: mediaItem.mimeType,
+                title: mediaItem.title,
+              });
+              updateMsg({
+                model: smartRes.engineUsed,
+                content: `Regenerated edited image for: **${prevUserMsg.content}**\n\n_${smartRes.message}_`,
+                media: [mediaItem],
+                toolUsed: 'edit-image',
+                durationMs: Date.now() - startedAt,
+              });
+              return;
+            }
+            if (smartRes.status === 'needs-composite-photo') {
+              updateMsg({
+                model: 'free-vision-composite',
+                content: `${smartRes.reason}\n\nAttach **both** the room photo and a person photo together in Chat for instant ₹0 auto-placement, or click **Open in Local Free Editor (₹0)** below.`,
+                toolUsed: 'edit-image',
+                durationMs: Date.now() - startedAt,
+              });
+              return;
+            }
+            if (smartRes.status === 'needs-mask') {
+              updateMsg({
+                model: 'local-free-editor',
+                content: `${smartRes.message}\n\nClick **Open in Local Free Editor (₹0)** below to brush the exact region.`,
+                toolUsed: 'edit-image',
+                durationMs: Date.now() - startedAt,
+              });
+              return;
+            }
+            updateMsg({
+              content: 'Source Image Lock: regenerating localized preservation mask...',
+            });
+            maskPlan = await prepareLocalizedEditMask({
+              sourceImageDataUrl: primaryDataUrl,
+              mimeType: primaryMime,
+              instruction: prevUserMsg.content,
+              authHeaders,
+            });
+          }
+
+          const res = await fetch(apiUrl('/api/images/studio'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              mode: isEdit ? 'edit' : 'generate',
+              engine: 'auto',
+              prompt: prevUserMsg.content,
+              imageDataUrl: primaryDataUrl,
+              mimeType: primaryMime,
+              maskDataUrl: maskPlan?.maskDataUrl,
+              editScope: maskPlan?.editScope,
+              hasHuman: maskPlan?.hasHuman,
+              targetObject: maskPlan?.targetObject,
+              editPrompt: maskPlan?.editPrompt,
+              editSessionId: isEdit ? editSessionByConvRef.current[activeConversation.id] : undefined,
+              referenceImages:
+                attachedImgs.length > 1
+                  ? attachedImgs.slice(1, 4).map((a) => ({ dataUrl: a.content, mimeType: a.mimeType }))
+                  : undefined,
+              style: 'Photorealistic',
+              aspectRatio: '1:1',
+            }),
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            title?: string;
+            imageDataUrl?: string;
+            usedHardMask?: boolean;
+            editSessionId?: string;
+            needsClientHfRender?: boolean;
+            allowTextToImageFallback?: boolean;
+            enhancedPrompt?: string;
+            editInstruction?: string;
+            retryPrompt?: string;
+            verifyRequirement?: string;
+            hfWidth?: number;
+            hfHeight?: number;
+            clientFallbackUrl?: string;
+            mimeType?: string;
+            engineUsed?: string;
+            notice?: string;
+            localToolHint?: string;
+            error?: string;
+          };
+          let resolvedDataUrl = data.imageDataUrl;
+          let resolvedMimeType = data.mimeType || 'image/png';
+          let usedEngine = data.engineUsed || (isEdit ? 'gemini-nano-banana-3' : 'free-ai-flux');
+          let resolvedNotice = data.notice;
+
+          if (isEdit && data.editSessionId) {
+            editSessionByConvRef.current[activeConversation.id] = data.editSessionId;
+          }
+
+          if (resolvedDataUrl && isEdit && primaryDataUrl) {
+            const validation = await finalizeAndValidateEditedImage({
+              sourceImageDataUrl: primaryDataUrl,
+              editedImageDataUrl: resolvedDataUrl,
+              maskDataUrl: maskPlan?.maskDataUrl,
+              editScope: maskPlan?.editScope || 'localized',
+              hasHuman: maskPlan?.hasHuman ?? true,
+              requirement: maskPlan?.verificationChecklist || prevUserMsg.content,
+              authHeaders,
+              skipMaskComposite: Boolean(data.usedHardMask) && maskPlan?.editScope === 'global',
+            });
+            if (!validation.accepted) {
+              throw new Error(
+                `Source Image Lock rejected the regenerated image. ${
+                  !validation.samePersonIdentity
+                    ? 'The output altered or replaced the original person.'
+                    : validation.reason || 'Validation failed.'
+                }`
+              );
+            }
+            resolvedDataUrl = validation.finalDataUrl;
+            resolvedMimeType = 'image/png';
+            const pct = validation.pixelMetrics?.protectedPreservedPct;
+            resolvedNotice =
+              maskPlan?.maskDataUrl && pct !== undefined
+                ? `Source Image Locked (${pct}% protected pixels preserved · identity verified).`
+                : 'Source Image Locked (identity verified against original photo).';
+          } else if (!resolvedDataUrl && !isEdit && data.needsClientHfRender && data.enhancedPrompt) {
+            const clientRes = await runFreeClientImageEngine({
+              isEdit: false,
+              allowTextToImageFallback: data.allowTextToImageFallback !== false,
+              enhancedPrompt: data.enhancedPrompt,
+              retryPrompt: data.retryPrompt,
+              verifyRequirement: data.verifyRequirement,
+              clientFallbackUrl: data.clientFallbackUrl,
+              width: data.hfWidth || 768,
+              height: data.hfHeight || 768,
+              authHeaders,
+              onStatus: (status) => updateMsg({ content: status }),
+            });
+            resolvedDataUrl = clientRes.imageDataUrl;
+            resolvedMimeType = clientRes.mimeType;
+            usedEngine = clientRes.engineUsed;
+            resolvedNotice = clientRes.notice;
+          } else if (!resolvedDataUrl && !isEdit && data.clientFallbackUrl) {
+            resolvedDataUrl = await resolveImageUrlToDataUrl(data.clientFallbackUrl);
+          }
+          if (!res.ok || !resolvedDataUrl) {
+            if (isEdit && (res.status === 429 || res.status === 503)) {
+              updateMsg({
+                model: 'local-free-editor',
+                content: `Yeh generative AI edit Free Tier Gemini image quota **limit: 0** ki wajah se available nahi hai — aapki original photo safe hai. Direct free edits (recolor, text remove heal, blur, brighten, remove BG, upscale 2x, crop, text overlay) turant chalte hain, ya **Open in Local Free Editor (₹0)** button dabayein.`,
+                toolUsed: 'edit-image',
+                durationMs: Date.now() - startedAt,
+              });
+              return;
+            }
+            const hint = data.localToolHint ? `\n\n${data.localToolHint}` : '';
+            throw new Error(
+              (data.error ||
+                (isEdit
+                  ? 'Source Image Lock: No compatible Gemini editing model is available on this account tier. Your original photograph is preserved untouched.'
+                  : 'Image regeneration failed.')) + hint
+            );
+          }
+          const mediaItem: GeneratedMediaItem = {
+            id: createId(),
+            kind: 'image',
+            title: data.title || prevUserMsg.content.slice(0, 60),
+            mimeType: resolvedMimeType,
+            dataUrl: resolvedDataUrl,
+            model: usedEngine,
+          };
+          setActiveEditImage({
+            dataUrl: mediaItem.dataUrl,
+            mimeType: mediaItem.mimeType,
+            title: mediaItem.title,
+          });
+          updateMsg({
+            model: usedEngine,
+            content:
+              (isEdit
+                ? `Regenerated edited image for: **${prevUserMsg.content}**`
+                : `Regenerated image for: **${prevUserMsg.content}**`) +
+              (resolvedNotice ? `\n\n_${resolvedNotice}_` : ''),
+            media: [mediaItem],
+            toolUsed: prevAssistant.toolUsed,
+            durationMs: Date.now() - startedAt,
+          });
+        } catch (err) {
+          updateMsg({
+            error: err instanceof Error ? err.message : 'Image regeneration failed.',
+            durationMs: Date.now() - startedAt,
+          });
+        } finally {
+          setIsStreaming(false);
+        }
+        return;
+      }
 
       await streamAssistantReply(
         activeConversation.id,
@@ -1493,7 +2417,12 @@ function WorkspaceApp() {
         onCloseMobile={() => setMobileMenuOpen(false)}
         onToggleCollapse={() => setSidebarOpen(false)}
         activeSection={activeSection}
-        onSelectSection={(sec) => setActiveSection(sec)}
+        onSelectSection={(sec) => {
+          if (PROTECTED_SECTIONS.has(sec) && !requireAuth(sec === 'images' ? 'Images & Video Studio' : sec === 'maps' ? 'Maps & Places' : 'Global Job Agent', () => setActiveSection(sec))) {
+            return;
+          }
+          setActiveSection(sec);
+        }}
         sidebarPrefs={sidebarPrefs}
         onOpenCustomizeSidebar={() => setCustomizeSidebarOpen(true)}
         conversations={conversations}
@@ -1542,11 +2471,17 @@ function WorkspaceApp() {
         }}
         onOpenRoadmap={() => setRoadmapOpen(true)}
         onOpenApps={() => setAppsOpen(true)}
-        onOpenSongStudio={() => setSongStudioOpen(true)}
+        onOpenSongStudio={() => {
+          if (!requireAuth('AI Song Studio', () => setSongStudioOpen(true))) return;
+          setSongStudioOpen(true);
+        }}
         firebaseLabel={firebaseUserEmail}
         onOpenAuth={() => setAuthOpen(true)}
         voiceAvatarOpen={voiceAvatarOpen}
-        onToggleVoiceAvatar={() => setVoiceAvatarOpen((v) => !v)}
+        onToggleVoiceAvatar={() => {
+          if (!voiceAvatarOpen && !requireAuth('Advanced 3D Live Voice', () => setVoiceAvatarOpen(true))) return;
+          setVoiceAvatarOpen((v) => !v);
+        }}
         onOpenLegal={(tab) => setLegalTab(tab)}
       />
 
@@ -1581,11 +2516,21 @@ function WorkspaceApp() {
           onChangeLanguage={handleChangeLanguage}
         />
 
+        <GuestReminderBanner
+          visible={!isAuthenticated && guestModeAccepted && !inlineBannerDismissed}
+          messageCount={guestTextCount}
+          variant="inline"
+          onSignIn={() => setAuthOpen(true)}
+          onDismiss={() => setInlineBannerDismissed(true)}
+        />
+
         <main className="flex min-h-0 flex-1 flex-col">
           {activeSection === 'images' ? (
             <Suspense fallback={null}>
               <ImagesView
                 visuals={libraryVisuals}
+                initialMode={studioHandoff ? 'edit' : 'generate'}
+                initialSourceImage={studioHandoff}
                 onSaveVisual={(asset) => setLibraryVisuals((prev) => [asset, ...prev])}
                 onDeleteVisual={(id) =>
                   setLibraryVisuals((prev) => prev.filter((v) => v.id !== id))
@@ -1765,6 +2710,45 @@ function WorkspaceApp() {
                   speakingMessageId={speakingMessageId}
                   onSpeakMessage={handleSpeakMessage}
                   onStopSpeaking={handleStopSpeaking}
+                  isAuthenticated={isAuthenticated}
+                  onOpenDocCreator={(title, content) => {
+                    if (!requireAuth('Downloadable Document Creator', () => setDocCreatorState({ open: true, title, content }))) return;
+                    setDocCreatorState({ open: true, title, content });
+                  }}
+                  onPreviewProject={(title, files) => {
+                    const normalized = files.length > 0 ? files : extractCodeProjectFiles('');
+                    setPreviewProjectState({ open: true, title, files: normalized });
+                  }}
+                  onSaveMediaImage={(item) => {
+                    setLibraryVisuals((prev) => {
+                      const already = prev.some((v) => v.imageDataUrl === item.dataUrl);
+                      if (already) return prev;
+                      return [
+                        {
+                          id: `vis-${item.id}`,
+                          title: item.title,
+                          prompt: item.title,
+                          style: 'Photorealistic',
+                          aspectRatio: '1:1',
+                          imageDataUrl: item.dataUrl,
+                          engineUsed: item.model,
+                          createdAt: Date.now(),
+                        },
+                        ...prev,
+                      ];
+                    });
+                  }}
+                  onOpenInImageStudio={(dataUrl, promptText) => {
+                    setStudioHandoff({ dataUrl, prompt: promptText, nonce: Date.now() });
+                    setActiveSection('images');
+                  }}
+                  onContinueEditingImage={(item) => {
+                    setActiveEditImage({
+                      dataUrl: item.dataUrl,
+                      mimeType: item.mimeType || 'image/jpeg',
+                      title: item.title || 'Active image',
+                    });
+                  }}
                 />
               ) : (
                 <div className="flex flex-1 overflow-y-auto">
@@ -1853,6 +2837,23 @@ function WorkspaceApp() {
                 hasLastAnswer={Boolean(lastAssistantMessage)}
                 onStopSpeaking={handleStopSpeaking}
                 onReplayLastAnswer={handleReplayLastAnswer}
+                isAuthenticated={isAuthenticated}
+                onRequireLogin={requireAuth}
+                externalFileInputRef={composerFileInputRef}
+                activeToolLabel={
+                  activeTool ? TOOL_MENU_OPTIONS.find((o) => o.id === activeTool)?.label || activeTool : null
+                }
+                onClearActiveTool={() => setActiveTool(null)}
+                activeEditImage={activeEditImage}
+                onClearActiveEditImage={() => setActiveEditImage(null)}
+                toolsMenuSlot={
+                  <ToolsMenu
+                    isAuthenticated={isAuthenticated}
+                    activeTool={activeTool}
+                    onSelectTool={handleSelectTool}
+                    disabled={isStreaming}
+                  />
+                }
               />
 
               {/* Screenshot 5: Prompt suggestion cards moved directly below the message input box */}
@@ -1959,6 +2960,16 @@ function WorkspaceApp() {
             onClose={() => setAuthOpen(false)}
             firebaseUid={firebaseUid}
             firebaseUserEmail={firebaseUserEmail}
+            firebaseUserName={firebaseUserName}
+            firebaseUserPhoto={firebaseUserPhoto}
+            onAccountDeleted={() => {
+              setFirebaseUid(null);
+              setFirebaseUserEmail(null);
+              setFirebaseUserName(null);
+              setFirebaseUserPhoto(null);
+              setLastCloudSyncAt(null);
+              setActiveTool(null);
+            }}
           />
         )}
         {legalTab && (
@@ -1991,6 +3002,49 @@ function WorkspaceApp() {
           />
         )}
       </Suspense>
+      <WelcomeGateModal
+        isOpen={authReady && !isAuthenticated && !guestModeAccepted && !legalTab}
+        onContinueAsGuest={handleContinueAsGuest}
+        onAuthSuccess={handleContinueAsGuest}
+        onOpenLegal={(tab) => setLegalTab(tab)}
+      />
+      <LoginRequiredModal
+        isOpen={loginPrompt.open}
+        featureLabel={loginPrompt.featureLabel}
+        onCancel={() => {
+          pendingActionRef.current = null;
+          setLoginPrompt({ open: false });
+        }}
+        onSuccess={() => {
+          setLoginPrompt({ open: false });
+          if (pendingActionRef.current) {
+            const fn = pendingActionRef.current;
+            pendingActionRef.current = null;
+            window.setTimeout(() => fn(), 120);
+          }
+        }}
+      />
+      <GuestReminderBanner
+        visible={!isAuthenticated && guestModeAccepted && guestToastOpen}
+        variant="toast"
+        onSignIn={() => {
+          setGuestToastOpen(false);
+          setAuthOpen(true);
+        }}
+        onDismiss={() => setGuestToastOpen(false)}
+      />
+      <DocumentCreatorModal
+        isOpen={docCreatorState.open}
+        initialTitle={docCreatorState.title}
+        initialContent={docCreatorState.content}
+        onClose={() => setDocCreatorState((prev) => ({ ...prev, open: false }))}
+      />
+      <ArtifactPreviewModal
+        isOpen={previewProjectState.open}
+        title={previewProjectState.title}
+        files={previewProjectState.files}
+        onClose={() => setPreviewProjectState((prev) => ({ ...prev, open: false }))}
+      />
       <OfflineIndicator />
 
       {profileLocked && (

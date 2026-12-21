@@ -285,10 +285,34 @@
   background: var(--elisa-surface-bg, #0f172a);
 }
 
+@keyframes elisa-thinking-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.elisa-thinking-text {
+  background: linear-gradient(90deg, #2563eb, #06b6d4, #10b981, #f59e0b, #ef4444, #8b5cf6, #2563eb);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: elisa-thinking-shift 2.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .elisa-answer-frame {
     animation: none;
     background: linear-gradient(135deg, #2563eb, #38bdf8, #1d4ed8);
+  }
+  .elisa-thinking-text {
+    animation: none;
   }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

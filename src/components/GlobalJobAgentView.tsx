@@ -23,6 +23,7 @@ import {
 } from '../types/chat';
 import { parseDocumentBytes } from '../lib/documentParser';
 import { apiUrl } from '../lib/nameExtractor';
+import { getAuthHeaders } from '../lib/firebase';
 
 const PROFILE_STORAGE_KEY = 'elisa-job-master-profile-v1';
 const QA_STORAGE_KEY = 'elisa-job-qa-vault-v1';
@@ -258,9 +259,10 @@ export const GlobalJobAgentView: React.FC<GlobalJobAgentViewProps> = ({ defaultN
     setTailorBusy(true);
     setTailorError(null);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(apiUrl('/api/jobs/tailor'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           company: company.trim() || 'Target Employer',
           roleTitle: roleTitle.trim() || profile.targetRole || 'Electrical Design Engineer',

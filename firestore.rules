@@ -178,6 +178,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'phoneNumber', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
 
       match /conversations/{conversationId} {
         allow get: if isValidId(userId)

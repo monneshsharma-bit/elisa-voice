@@ -13,6 +13,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from 'lucide-react';
 import { Attachment } from '../types/chat';
@@ -41,6 +42,14 @@ interface ComposerProps {
   hasLastAnswer?: boolean;
   onStopSpeaking?: () => void;
   onReplayLastAnswer?: () => void;
+  toolsMenuSlot?: React.ReactNode;
+  isAuthenticated?: boolean;
+  onRequireLogin?: (featureLabel: string, resumeAction?: () => void) => void;
+  activeToolLabel?: string | null;
+  onClearActiveTool?: () => void;
+  activeEditImage?: { dataUrl: string; title: string } | null;
+  onClearActiveEditImage?: () => void;
+  externalFileInputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 const MAX_FILE_BYTES = 18 * 1024 * 1024;
@@ -145,9 +154,18 @@ export const Composer: React.FC<ComposerProps> = ({
   hasLastAnswer = false,
   onStopSpeaking,
   onReplayLastAnswer,
+  toolsMenuSlot,
+  isAuthenticated = true,
+  onRequireLogin,
+  activeToolLabel = null,
+  onClearActiveTool,
+  activeEditImage = null,
+  onClearActiveEditImage,
+  externalFileInputRef,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const internalFileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = externalFileInputRef ?? internalFileInputRef;
 
   const [parsingFiles, setParsingFiles] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -426,19 +444,62 @@ export const Composer: React.FC<ComposerProps> = ({
             e.preventDefault();
             setIsDragOver(false);
             const dropped = Array.from(e.dataTransfer.files ?? []);
+            if (!isAuthenticated && dropped.length > 0) {
+              onRequireLogin?.('File & Image Uploads', () => fileInputRef.current?.click());
+              return;
+            }
             void processBrowserFiles(dropped);
           }}
-          className={`rounded-2xl border-2 shadow-sm transition-colors focus-within:ring-2 ${
-            isDragOver
-              ? 'border-sky-600 ring-2 ring-sky-500/25 dark:border-sky-400'
-              : 'border-slate-900 focus-within:border-black focus-within:ring-slate-900/20 dark:border-slate-300 dark:focus-within:border-white dark:focus-within:ring-white/20'
+          className={`elisa-answer-frame transition-shadow ${
+            isDragOver ? 'ring-2 ring-sky-500/40' : 'focus-within:ring-2 focus-within:ring-sky-500/20'
           }`}
-          style={{
-            backgroundColor: 'var(--elisa-surface-bg)',
-            borderColor: isDragOver ? 'var(--elisa-primary)' : undefined,
-            boxShadow: '0 2px 14px -6px var(--elisa-primary-ring)',
-          }}
         >
+          <div
+            className="elisa-answer-frame-inner"
+            style={{
+              backgroundColor: 'var(--elisa-surface-bg)',
+            }}
+          >
+          {activeToolLabel && (
+            <div className="flex items-center justify-between border-b border-sky-200/70 bg-sky-50/70 px-3.5 py-1.5 text-xs text-sky-900 dark:border-sky-800/60 dark:bg-sky-950/35 dark:text-sky-200 rounded-t-[14px]">
+              <span className="font-semibold">Mode: {activeToolLabel}</span>
+              <button
+                type="button"
+                onClick={onClearActiveTool}
+                aria-label="Clear selected tool"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-sky-200/60 dark:hover:bg-sky-900/60"
+              >
+                <X className="h-3 w-3" />
+                <span>Clear</span>
+              </button>
+            </div>
+          )}
+
+          {activeEditImage && (
+            <div className="flex items-center justify-between gap-2 border-b border-purple-200/80 bg-purple-50/80 px-3.5 py-1.5 text-xs text-purple-900 dark:border-purple-800/60 dark:bg-purple-950/40 dark:text-purple-200">
+              <div className="flex min-w-0 items-center gap-2">
+                <img
+                  src={activeEditImage.dataUrl}
+                  alt={activeEditImage.title}
+                  className="h-7 w-7 shrink-0 rounded object-cover border border-purple-300 dark:border-purple-700"
+                />
+                <Wand2 className="h-3.5 w-3.5 shrink-0 text-purple-600 dark:text-purple-400" />
+                <span className="truncate font-semibold">
+                  Editing: {activeEditImage.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onClearActiveEditImage}
+                aria-label="Stop editing active image"
+                className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-purple-200/60 dark:hover:bg-purple-900/60"
+              >
+                <X className="h-3 w-3" />
+                <span>New Image</span>
+              </button>
+            </div>
+          )}
+
           {attachments.length > 0 && (
             <div className="border-b border-slate-300 px-3 pt-2 pb-2 dark:border-slate-700">
               <div className="flex flex-wrap gap-1.5">
@@ -492,11 +553,23 @@ export const Composer: React.FC<ComposerProps> = ({
               onChange={handleFileChange}
               className="hidden"
             />
+            {toolsMenuSlot}
+
             <button
               type="button"
               disabled={parsingFiles}
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach any file (JPG, PNG, PDF, DOC, DOCX, XLSX, MP3, MP4, etc.)"
+              onClick={() => {
+                if (!isAuthenticated) {
+                  onRequireLogin?.('File & Image Uploads', () => fileInputRef.current?.click());
+                  return;
+                }
+                fileInputRef.current?.click();
+              }}
+              title={
+                isAuthenticated
+                  ? 'Attach any file (JPG, PNG, PDF, DOC, DOCX, XLSX, MP3, MP4, etc.)'
+                  : 'Sign in with Google to attach files and images'
+              }
               aria-label="Attach files"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500 via-teal-500 to-cyan-500 text-white shadow-md ring-2 ring-white/80 transition-transform hover:scale-105 hover:brightness-105 active:scale-95 disabled:opacity-50 dark:ring-slate-800"
             >
@@ -511,7 +584,15 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 disabled={parsingFiles}
-                onClick={() => void handleDesktopDocumentPick()}
+                onClick={() => {
+                  if (!isAuthenticated) {
+                    onRequireLogin?.('File & Image Uploads', () => {
+                      void handleDesktopDocumentPick();
+                    });
+                    return;
+                  }
+                  void handleDesktopDocumentPick();
+                }}
                 title="Pick files from Windows PC"
                 aria-label="Open Windows file picker"
                 className="hidden sm:flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors"
@@ -617,6 +698,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 <ArrowUp className="h-4 w-4 stroke-[2.2]" />
               </button>
             )}
+          </div>
           </div>
         </div>
 

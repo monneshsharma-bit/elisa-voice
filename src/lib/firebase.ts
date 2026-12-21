@@ -7,16 +7,21 @@ import {
 } from 'firebase/app-check';
 import {
   GoogleAuthProvider,
+  deleteUser,
   getAuth,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
 import {
+  collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
   serverTimestamp,
   setDoc,
@@ -122,13 +127,74 @@ export async function getAppCheckHeader(): Promise<Record<string, string>> {
   return {};
 }
 
+export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+export async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  const idToken = await getCurrentFirebaseIdToken(false);
+  if (idToken) {
+    headers['Authorization'] = `Bearer ${idToken}`;
+  }
+  const appCheckHeader = await getAppCheckHeader();
+  Object.assign(headers, appCheckHeader);
+  return headers;
+}
+
 export async function signInWithGoogleFirebase(): Promise<User | null> {
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, googleProvider);
   return cred.user;
 }
 
 export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
+}
+
+export async function deleteCurrentUserAccount(): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return;
+  const uid = currentUser.uid;
+
+  // Delete user subcollections cleanly before removing Auth record
+  try {
+    const convsSnap = await getDocs(collection(db, 'users', uid, 'conversations'));
+    for (const convDoc of convsSnap.docs) {
+      const msgsSnap = await getDocs(collection(db, 'users', uid, 'conversations', convDoc.id, 'messages'));
+      for (const msgDoc of msgsSnap.docs) {
+        await deleteDoc(msgDoc.ref);
+      }
+      await deleteDoc(convDoc.ref);
+    }
+    for (const sub of ['memories', 'preferences', 'mediaCreations'] as const) {
+      const snap = await getDocs(collection(db, 'users', uid, sub));
+      for (const item of snap.docs) {
+        await deleteDoc(item.ref);
+      }
+    }
+    await deleteDoc(doc(db, 'users', uid));
+  } catch {
+    // Continue to delete Firebase Auth user even if Firestore was empty/offline
+  }
+
+  try {
+    await deleteUser(currentUser);
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    if (raw.includes('auth/requires-recent-login')) {
+      await reauthenticateWithPopup(currentUser, googleProvider);
+      await deleteUser(currentUser);
+      return;
+    }
+    throw err;
+  }
 }
 
 export function subscribeFirebaseAuth(cb: (user: User | null) => void): () => void {

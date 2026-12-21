@@ -97,10 +97,19 @@ export const LegalModal: React.FC<LegalModalProps> = ({
 
               <section className="space-y-1.5">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  3. Firebase Authentication, Strict User Isolation &amp; API Keys
+                  3. Guest vs. Registered Accounts &amp; Server-Side Security
                 </h3>
                 <p>
-                  When you sign in via Gmail and trigger Cloud Sync, your chats, preferences, and saved memories are stored under strict owner-only Firestore security rules (<code>request.auth.uid == userId</code>). No other user can read or modify your records. API credentials remain strictly server-side (or inside your Windows DPAPI Vault) and are never synced to Firebase or shipped in the client bundle.
+                  Guests can ask normal text questions without logging in. Protected capabilities—including file/image uploads, media generation, Deep Research, downloadable documents, and Live Voice—require a verified Google / Firebase sign-in. Every protected backend API route independently verifies your Firebase ID token server-side so guest sessions cannot bypass restrictions.
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  4. Uploaded Files, Cloud Sync &amp; Account Deletion
+                </h3>
+                <p>
+                  Files uploaded by signed-in users are transmitted securely only to fulfill the current request (image inspection, document analysis, or media editing). When you sync chats or memories to Firebase, they are stored under strict owner-only Firestore rules (<code>request.auth.uid == userId</code>). API keys remain strictly server-side and are never shipped to the browser or synced to Firebase. You can permanently delete your Google-linked ELISA account and all synced cloud records at any time via <strong>Account &rarr; Delete Account</strong>.
                 </p>
               </section>
             </>
@@ -154,6 +163,15 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </h3>
                 <p>
                   For mission-critical electrical design, ETAP load/short-circuit studies, high-voltage switchgear sizing, IEC/IEEE/NEC code compliance, medical, financial, or legal matters, always verify outputs against certified engineering drawings, stamped standards, and qualified human review.
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Image Studio Zero-Cost, Safety &amp; DPDP Act 2023 Policy
+                </h3>
+                <p>
+                  ELISA AI Image Studio follows a zero-cost, privacy-first policy: no automatic paid subscriptions or charges, no silent third-party person-replacing fallbacks when editing photographs, and no use of your uploaded images for AI training. Non-consensual intimate imagery, exploitation involving minors, forged identity documents/certificates, and fraudulent impersonation are strictly blocked. Under India&apos;s Digital Personal Data Protection Act, 2023, you can delete your Studio history metadata and editing sessions anytime using <strong>Delete All Studio Data</strong> inside Image Studio or delete your account entirely. AI-edited exports are labeled transparently and never claim 100% identity preservation.
                 </p>
               </section>
             </>

@@ -1,7 +1,51 @@
+import crypto from 'crypto';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const PRIMARY_FAST_MODEL = 'gemini-3.5-flash-lite';
 const PRIMARY_DEEP_MODEL = 'gemini-4-hydrogen';
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID?.trim() || 'pivotal-abbey-5drm3';
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+let cachedCerts = {};
+let certsExpiresAt = 0;
+
+function decodeB64Url(segment) {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+async function verifyBearerToken(authHeader) {
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  const m = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!m) return null;
+  const parts = m[1].trim().split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(decodeB64Url(parts[0]).toString('utf-8'));
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    if (Date.now() >= certsExpiresAt || !Object.keys(cachedCerts).length) {
+      const r = await fetch(GOOGLE_CERTS_URL);
+      if (!r.ok) return null;
+      cachedCerts = await r.json();
+      certsExpiresAt = Date.now() + 3600_000;
+    }
+    const certPem = cachedCerts[header.kid];
+    if (!certPem) return null;
+    const v = crypto.createVerify('RSA-SHA256');
+    v.update(`${parts[0]}.${parts[1]}`);
+    v.end();
+    if (!v.verify(certPem, decodeB64Url(parts[2]))) return null;
+    const payload = JSON.parse(decodeB64Url(parts[1]).toString('utf-8'));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (!payload.sub || payload.exp <= nowSec - 30) return null;
+    return payload.email_verified === true ? payload : null;
+  } catch {
+    return null;
+  }
+}
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -192,6 +236,27 @@ export default async (req) => {
   const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
   if (rawMessages.length === 0) {
     return jsonResponse({ error: 'Messages array is required' }, 400);
+  }
+
+  const hasRestricted =
+    Boolean(body?.deepResearch) ||
+    rawMessages.some(
+      (m) =>
+        Array.isArray(m?.attachments) &&
+        m.attachments.some((a) => typeof a?.content === 'string' && a.content.trim().length > 0)
+    );
+  if (hasRestricted) {
+    const authUser = await verifyBearerToken(req.headers.get('authorization'));
+    if (!authUser) {
+      return jsonResponse(
+        {
+          error:
+            'Login Required! Please sign in with Google to upload files, analyze images, use Deep Research, or access advanced AI tools.',
+          code: 'AUTH_REQUIRED',
+        },
+        401
+      );
+    }
   }
 
   const ai = new GoogleGenAI({ apiKey });

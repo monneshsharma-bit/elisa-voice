@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   Check,
@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   Film,
   Globe,
@@ -23,6 +24,7 @@ import {
   Trash2,
   Upload,
   Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -33,7 +35,16 @@ import {
   SidebarPrefs,
 } from '../types/chat';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { ImagePreviewModal } from './ImagePreviewModal';
+import { ImageStudioPanel } from './ImageStudioPanel';
 import { apiUrl } from '../lib/nameExtractor';
+import { resolveImageUrlToDataUrl } from '../lib/imageIntent';
+import {
+  finalizeAndValidateEditedImage,
+  prepareLocalizedEditMask,
+  runFreeClientImageEngine,
+} from '../lib/freeImageEngine';
+import { getAuthHeaders } from '../lib/firebase';
 
 function svgToDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -93,6 +104,8 @@ async function downloadVisualAsFormat(
 /* ------------------------------------------------------------------ */
 interface ImagesViewProps {
   visuals: LibraryVisualAsset[];
+  initialMode?: 'generate' | 'edit' | 'video' | 'analyze';
+  initialSourceImage?: { dataUrl: string; prompt?: string; nonce: number } | null;
   onSaveVisual: (asset: LibraryVisualAsset) => void;
   onDeleteVisual: (id: string) => void;
   onStartChatWithPrompt: (prompt: string) => void;
@@ -233,19 +246,36 @@ async function renderSvgToAnimatedWebm(
 
 export const ImagesView: React.FC<ImagesViewProps> = ({
   visuals,
+  initialMode = 'generate',
+  initialSourceImage = null,
   onSaveVisual,
   onDeleteVisual,
   onStartChatWithPrompt,
 }) => {
-  const [mode, setMode] = useState<'generate' | 'video' | 'analyze'>('generate');
-  const [engine, setEngine] = useState<'auto' | 'gemini-svg' | 'local-sd' | 'openai'>('auto');
+  const [mode, setMode] = useState<'generate' | 'edit' | 'video' | 'analyze'>(initialSourceImage ? 'edit' : initialMode);
+  useEffect(() => {
+    if (initialSourceImage) {
+      setMode('edit');
+    }
+  }, [initialSourceImage]);
+  const [engine, setEngine] = useState<'free-ai' | 'auto' | 'gemini-image' | 'local-sd' | 'openai' | 'gemini-svg'>('free-ai');
   const [prompt, setPrompt] = useState('');
-  const [style, setStyle] = useState('Digital Illustration');
+  const [style, setStyle] = useState('Photorealistic');
   const [aspectRatio, setAspectRatio] = useState<'1:1' | '16:9' | '4:3' | '3:4'>('1:1');
   const [loading, setLoading] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number>(0);
   const [videos, setVideos] = useState<GeneratedVideoReel[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [previewAsset, setPreviewAsset] = useState<LibraryVisualAsset | null>(null);
+
+  // Separate Edit Image feature state
+  const [editSource, setEditSource] = useState<{
+    dataUrl: string;
+    mimeType: string;
+    name: string;
+  } | null>(null);
+  const [editPrompt, setEditPrompt] = useState('');
+  const [editResult, setEditResult] = useState<LibraryVisualAsset | null>(null);
 
   const [uploadPreview, setUploadPreview] = useState<{
     dataUrl: string;
@@ -269,9 +299,10 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
     setError(null);
     try {
       const targetAspect = mode === 'video' ? '16:9' : aspectRatio;
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(apiUrl('/api/images/studio'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           mode: 'generate',
           engine: mode === 'video' ? 'gemini-svg' : engine,
@@ -284,12 +315,38 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
         title?: string;
         svg?: string;
         imageDataUrl?: string;
+        needsClientHfRender?: boolean;
+        enhancedPrompt?: string;
+        editInstruction?: string;
+        retryPrompt?: string;
+        verifyRequirement?: string;
+        hfWidth?: number;
+        hfHeight?: number;
+        clientFallbackUrl?: string;
         engineUsed?: string;
         style?: string;
         aspectRatio?: '1:1' | '16:9' | '4:3' | '3:4';
         error?: string;
       };
-      if (!res.ok || (!data.svg && !data.imageDataUrl)) {
+      let resolvedImageDataUrl = data.imageDataUrl;
+      let usedEngine = data.engineUsed || engine;
+      if (!resolvedImageDataUrl && data.needsClientHfRender && data.enhancedPrompt) {
+        const clientRes = await runFreeClientImageEngine({
+          isEdit: false,
+          enhancedPrompt: data.enhancedPrompt,
+          retryPrompt: data.retryPrompt,
+          verifyRequirement: data.verifyRequirement,
+          clientFallbackUrl: data.clientFallbackUrl,
+          width: data.hfWidth || 768,
+          height: data.hfHeight || 768,
+          authHeaders,
+        });
+        resolvedImageDataUrl = clientRes.imageDataUrl;
+        usedEngine = clientRes.engineUsed;
+      } else if (!resolvedImageDataUrl && data.clientFallbackUrl) {
+        resolvedImageDataUrl = await resolveImageUrlToDataUrl(data.clientFallbackUrl);
+      }
+      if (!res.ok || (!data.svg && !resolvedImageDataUrl)) {
         throw new Error(data.error || 'Failed to generate visual artwork.');
       }
 
@@ -321,8 +378,8 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
           style: data.style || style,
           aspectRatio: data.aspectRatio || aspectRatio,
           svg: data.svg,
-          imageDataUrl: data.imageDataUrl,
-          engineUsed: data.engineUsed || engine,
+          imageDataUrl: resolvedImageDataUrl,
+          engineUsed: usedEngine,
           createdAt: Date.now(),
         });
       }
@@ -361,9 +418,10 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
     setLoading(true);
     setError(null);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(apiUrl('/api/images/studio'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           mode: 'analyze',
           imageDataUrl: uploadPreview.dataUrl,
@@ -383,6 +441,142 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
     }
   };
 
+  const handleUploadEditSource = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setEditSource({
+          dataUrl: reader.result,
+          mimeType: file.type || 'image/png',
+          name: file.name,
+        });
+        setEditResult(null);
+        setError(null);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleEditImage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = editPrompt.trim();
+    if (!editSource || !clean || loading) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const authHeaders = await getAuthHeaders();
+      const maskPlan = await prepareLocalizedEditMask({
+        sourceImageDataUrl: editSource.dataUrl,
+        mimeType: editSource.mimeType,
+        instruction: clean,
+        authHeaders,
+      });
+
+      const res = await fetch(apiUrl('/api/images/studio'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          mode: 'edit',
+          engine: 'auto',
+          imageDataUrl: editSource.dataUrl,
+          mimeType: editSource.mimeType,
+          maskDataUrl: maskPlan.maskDataUrl,
+          editScope: maskPlan.editScope,
+          hasHuman: maskPlan.hasHuman,
+          targetObject: maskPlan.targetObject,
+          editPrompt: maskPlan.editPrompt,
+          prompt: clean,
+          style,
+          aspectRatio,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        title?: string;
+        imageDataUrl?: string;
+        usedHardMask?: boolean;
+        needsClientHfRender?: boolean;
+        enhancedPrompt?: string;
+        editInstruction?: string;
+        retryPrompt?: string;
+        verifyRequirement?: string;
+        hfWidth?: number;
+        hfHeight?: number;
+        clientFallbackUrl?: string;
+        engineUsed?: string;
+        style?: string;
+        aspectRatio?: '1:1' | '16:9' | '4:3' | '3:4';
+        error?: string;
+      };
+      let resolvedImageDataUrl = data.imageDataUrl;
+      let usedEngine = data.engineUsed || 'gemini-nano-banana-3';
+      if (resolvedImageDataUrl) {
+        const validation = await finalizeAndValidateEditedImage({
+          sourceImageDataUrl: editSource.dataUrl,
+          editedImageDataUrl: resolvedImageDataUrl,
+          maskDataUrl: maskPlan.maskDataUrl,
+          editScope: maskPlan.editScope,
+          hasHuman: maskPlan.hasHuman,
+          requirement: maskPlan.verificationChecklist || clean,
+          authHeaders,
+          skipMaskComposite: Boolean(data.usedHardMask) && maskPlan.editScope === 'global',
+        });
+        if (!validation.accepted) {
+          throw new Error(
+            `Source Image Lock rejected the edited output. ${
+              !validation.samePersonIdentity
+                ? 'The result altered or replaced the original person.'
+                : validation.reason || 'Validation failed.'
+            }`
+          );
+        }
+        resolvedImageDataUrl = validation.finalDataUrl;
+      } else if (data.needsClientHfRender && data.enhancedPrompt) {
+        const clientRes = await runFreeClientImageEngine({
+          isEdit: true,
+          sourceImageDataUrl: editSource.dataUrl,
+          maskDataUrl: maskPlan.maskDataUrl,
+          editScope: maskPlan.editScope,
+          hasHuman: maskPlan.hasHuman,
+          targetObject: maskPlan.targetObject,
+          allowTextToImageFallback: false,
+          editInstruction: maskPlan.editPrompt || data.editInstruction,
+          enhancedPrompt: data.enhancedPrompt,
+          retryPrompt: data.retryPrompt,
+          verifyRequirement: maskPlan.verificationChecklist || data.verifyRequirement,
+          clientFallbackUrl: undefined,
+          width: maskPlan.width || data.hfWidth || 768,
+          height: maskPlan.height || data.hfHeight || 768,
+          authHeaders,
+        });
+        resolvedImageDataUrl = clientRes.imageDataUrl;
+        usedEngine = clientRes.engineUsed;
+      }
+      if (!res.ok || !resolvedImageDataUrl) {
+        throw new Error(data.error || 'Failed to edit image without replacing the source subject.');
+      }
+      const editedAsset: LibraryVisualAsset = {
+        id: `vis-edit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title: data.title || `Edited: ${clean.slice(0, 48)}`,
+        prompt: clean,
+        style: data.style || style,
+        aspectRatio: data.aspectRatio || aspectRatio,
+        imageDataUrl: resolvedImageDataUrl,
+        engineUsed: usedEngine,
+        createdAt: Date.now(),
+      };
+      setEditResult(editedAsset);
+      onSaveVisual(editedAsset);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Image editing failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
       <div className="mx-auto max-w-5xl space-y-6 pb-8">
@@ -392,11 +586,11 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
               Images & Video Studio
             </h1>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Create custom images (PNG) or animated video reels (.webm), or inspect uploaded photos with Gemini vision.
+              Generate real PNG/JPG images, edit uploaded photos separately, render videos (.webm), or inspect images with Gemini.
             </p>
           </div>
 
-          <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800">
             <button
               type="button"
               onClick={() => {
@@ -410,6 +604,21 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
               }`}
             >
               Create Image
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('edit');
+                setError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                mode === 'edit'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-50'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              <span>Edit Image</span>
             </button>
             <button
               type="button"
@@ -449,7 +658,17 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
           </div>
         )}
 
-        {mode === 'generate' || mode === 'video' ? (
+        {mode === 'generate' || mode === 'edit' ? (
+          <ImageStudioPanel
+            initialTab={mode === 'edit' ? 'edit' : 'generate'}
+            initialSourceImage={initialSourceImage}
+            visuals={visuals}
+            onSaveVisual={onSaveVisual}
+            onPreviewAsset={setPreviewAsset}
+          />
+        ) : null}
+
+        {mode === 'video' ? (
           <>
             <form
               onSubmit={handleGenerate}
@@ -478,6 +697,7 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
                     aria-label="Visual style"
                     className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
                   >
+                    <option>Photorealistic</option>
                     <option>Digital Illustration</option>
                     <option>Editorial Infographic</option>
                     <option>Architectural Blueprint</option>
@@ -485,36 +705,6 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
                     <option>Isometric Tech Concept</option>
                   </select>
 
-                  {mode === 'generate' && (
-                    <>
-                      <select
-                        value={aspectRatio}
-                        onChange={(e) =>
-                          setAspectRatio(e.target.value as '1:1' | '16:9' | '4:3' | '3:4')
-                        }
-                        aria-label="Aspect ratio"
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-                      >
-                        <option value="1:1">1:1 Square</option>
-                        <option value="16:9">16:9 Widescreen</option>
-                        <option value="4:3">4:3 Presentation</option>
-                        <option value="3:4">3:4 Portrait</option>
-                      </select>
-
-                      <select
-                        value={engine}
-                        onChange={(e) =>
-                          setEngine(e.target.value as 'auto' | 'gemini-svg' | 'local-sd' | 'openai')
-                        }
-                        aria-label="Image engine"
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-                      >
-                        <option value="auto">Auto (Gemini Vector PNG/JPG)</option>
-                        <option value="local-sd">Local Stable Diffusion (127.0.0.1:7860)</option>
-                        <option value="openai">OpenAI gpt-image-1 (API Key)</option>
-                      </select>
-                    </>
-                  )}
                 </div>
 
                 <button
@@ -526,45 +716,17 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
                     <>
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       <span>
-                        {mode === 'video'
-                          ? videoProgress > 0
-                            ? `Rendering Video ${videoProgress}%...`
-                            : 'Generating Scene...'
-                          : 'Generating...'}
+                        {videoProgress > 0 ? `Rendering Video ${videoProgress}%...` : 'Generating Scene...'}
                       </span>
                     </>
-                  ) : mode === 'video' ? (
+                  ) : (
                     <>
                       <Film className="h-3.5 w-3.5" />
                       <span>Generate Video Reel</span>
                     </>
-                  ) : (
-                    <>
-                      <ImageIcon className="h-3.5 w-3.5" />
-                      <span>Generate Visual</span>
-                    </>
                   )}
                 </button>
               </div>
-              {mode === 'generate' && promptHistory.length > 0 && (
-                <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
-                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    Recent Prompts (click to reuse):
-                  </span>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {promptHistory.map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => setPrompt(p)}
-                        className="max-w-[240px] truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-700 hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-sky-300"
-                      >
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </form>
 
             {mode === 'video' ? (
@@ -616,87 +778,93 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
                   ))}
                 </div>
               )
-            ) : visuals.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-10 text-center dark:border-slate-800 dark:bg-slate-900/40">
-                <ImageIcon className="mx-auto h-8 w-8 text-slate-400" />
-                <h3 className="mt-3 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  No visuals created yet
-                </h3>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Describe any artwork, poster, or diagram above. Every visual automatically saves to your Library with PNG and JPG export.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                {visuals.map((item) => (
-                  <div
-                    key={item.id}
-                    className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/90"
-                  >
-                    <div className="bg-slate-950 flex items-center justify-center p-3">
-                      <img
-                        src={getVisualSrc(item)}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        className="max-h-72 w-full object-contain rounded-lg"
-                      />
-                    </div>
-                    <div className="p-4 space-y-3">
-                      <div>
-                        <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {item.title}
-                        </h3>
-                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                          {item.style} · {item.aspectRatio} ·{' '}
-                          {new Date(item.createdAt).toLocaleDateString()}
-                        </p>
-                      </div>
+            ) : null}
+          </>
+        ) : null}
 
-                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-                        <button
-                          type="button"
-                          onClick={() => void downloadVisualAsFormat(item, 'png')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>PNG</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void downloadVisualAsFormat(item, 'jpg')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>JPG</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onStartChatWithPrompt(
-                              `Let's refine and expand on this visual concept: "${item.prompt}" (${item.style}).`
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25"
-                        >
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          <span>Discuss in Chat</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteVisual(item.id)}
-                          aria-label="Delete visual"
-                          className="ml-auto rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+        {(mode === 'generate' || mode === 'edit') && visuals.length > 0 && (
+          <div className="space-y-3 pt-2">
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Saved Studio Library ({visuals.length})
+            </h2>
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              {visuals.map((item) => (
+                <div
+                  key={item.id}
+                  className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/90"
+                >
+                  <div className="flex items-center justify-center bg-slate-950 p-3">
+                    <img
+                      src={getVisualSrc(item)}
+                      alt={item.title}
+                      referrerPolicy="no-referrer"
+                      className="max-h-72 w-full rounded-lg object-contain"
+                    />
+                  </div>
+                  <div className="space-y-3 p-4">
+                    <div>
+                      <h3 className="truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {item.title}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {item.style} · {item.aspectRatio} ·{' '}
+                        {new Date(item.createdAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-1 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewAsset(item)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Preview</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void downloadVisualAsFormat(item, 'png')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>PNG</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void downloadVisualAsFormat(item, 'jpg')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>JPG</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onStartChatWithPrompt(
+                            `Let's refine and expand on this visual concept: "${item.prompt}" (${item.style}).`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        <span>Discuss in Chat</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteVisual(item.id)}
+                        aria-label="Delete visual"
+                        className="ml-auto rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
-          </>
-        ) : (
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {mode === 'analyze' && (
           <form
             onSubmit={handleAnalyze}
             className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900/90"
@@ -758,6 +926,19 @@ export const ImagesView: React.FC<ImagesViewProps> = ({
           </form>
         )}
       </div>
+
+      {previewAsset && (
+        <ImagePreviewModal
+          open
+          src={getVisualSrc(previewAsset)}
+          title={previewAsset.title}
+          subtitle={`${previewAsset.style} · ${previewAsset.aspectRatio}${previewAsset.engineUsed ? ` · ${previewAsset.engineUsed}` : ''}`}
+          saved
+          onClose={() => setPreviewAsset(null)}
+          onDownloadPng={() => void downloadVisualAsFormat(previewAsset, 'png')}
+          onDownloadJpg={() => void downloadVisualAsFormat(previewAsset, 'jpg')}
+        />
+      )}
     </div>
   );
 };
@@ -1542,9 +1723,10 @@ export const MapsView: React.FC<MapsViewProps> = ({ onSendToChat }) => {
     setLoading(true);
     setError(null);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(apiUrl('/api/maps/search'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           query: clean,
           ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),

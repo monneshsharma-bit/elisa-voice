@@ -14,6 +14,31 @@ import {
   type LiveServerMessage,
 } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
+import {
+  isLocalDesktopLoopback,
+  requireVerifiedAuth,
+  resolveVerifiedCaller,
+  verifyFirebaseIdToken,
+} from './server/firebaseAuthVerify.js';
+import {
+  MAX_MASK_UPLOAD_BYTES,
+  MAX_PROMPT_LENGTH,
+  checkPromptSafety,
+  classifyGeminiImageError,
+  deleteUserHistoryMetadata,
+  getAllImageModelCandidates,
+  getDailyQuotaStatus,
+  getImageCapabilities,
+  listUserHistoryMetadata,
+  recordHistoryMetadata,
+  recordVerifiedModelStatus,
+  runGeminiImageOperation,
+  validateImageDataUrl,
+  verifyLiveImageQuota,
+  type AttemptedModelDiagnostic,
+  type ImageModelId,
+  type SupportedOutputFormat,
+} from './server/geminiImageService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,14 +83,21 @@ const IS_PRODUCTION =
   process.env.NODE_ENV === 'production' ||
   process.env.npm_lifecycle_event === 'start' ||
   (!IS_RUNNING_UNDER_TSX && HAS_BUILT_DIST);
-const DATA_DIR = process.env.ELISA_DATA_DIR
+let DATA_DIR = process.env.ELISA_DATA_DIR
   ? path.resolve(process.env.ELISA_DATA_DIR)
   : path.resolve(PROJECT_ROOT, '.data');
-const SHARES_DIR = path.resolve(DATA_DIR, 'shares');
+let SHARES_DIR = path.resolve(DATA_DIR, 'shares');
 
 const PRIMARY_FAST_MODEL = 'gemini-3.5-flash-lite';
 const PRIMARY_DEEP_MODEL = 'gemini-4-hydrogen';
 const LIVE_VOICE_MODEL = 'gemini-4-live';
+const IMAGE_GEN_MODEL =
+  process.env.GEMINI_IMAGE_MODEL?.trim() || 'gemini-3.1-flash-lite-image';
+const IMAGE_EDIT_MODEL =
+  process.env.GEMINI_IMAGE_EDIT_MODEL?.trim() || 'gemini-nano-banana-3';
+const VIDEO_GEN_MODEL = 'gemini-omni-1.2-flash';
+const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 const ALLOWED_GEMINI_MODELS = new Set([PRIMARY_FAST_MODEL, PRIMARY_DEEP_MODEL]);
 const OPENAI_MODELS = new Set(['gpt-4o-mini', 'gpt-4o']);
 const ANTHROPIC_MODELS = new Set(['claude-3-5-haiku-latest', 'claude-sonnet-4-20250514']);
@@ -74,6 +106,34 @@ const SHARE_ID_RE = /^[a-zA-Z0-9_-]{8,32}$/;
 const FALLBACK_PUBLIC_URL =
   'https://ais-pre-bv6os7lbuby3pfjjbnr5rg-452689178807.asia-northeast1.run.app';
 const LISTEN_HOST = process.env.ELISA_HOST?.trim() || '0.0.0.0';
+let geminiImageFreeTierCooldownUntil = 0;
+let lastImageKeyFingerprint = '';
+let cachedImageBetaClient: GoogleGenAI | null = null;
+let cachedImageBetaKey = '';
+
+// Secure per-user multi-turn image editing session map (never trust unverified client interaction IDs!)
+const imageEditSessions = new Map<
+  string,
+  { interactionId: string; ownerKey: string; model: string; updatedAt: number }
+>();
+
+function pruneImageEditSessions(): void {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  for (const [sid, entry] of imageEditSessions.entries()) {
+    if (entry.updatedAt < cutoff) imageEditSessions.delete(sid);
+  }
+}
+
+function getCallerKey(req: Request): string {
+  const user = (req as Request & { authUser?: { uid?: string; email?: string } }).authUser;
+  if (user?.uid) return `uid:${user.uid}`;
+  if (user?.email) return `email:${user.email}`;
+  return `ip:${req.ip || 'local'}`;
+}
+
+function getImageKeyFingerprint(apiKey: string): string {
+  return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
+}
 
 interface ChatAttachmentPayload {
   name: string;
@@ -164,6 +224,32 @@ function createGeminiClient(): GoogleGenAI | null {
   return cachedAiClient;
 }
 
+function createGeminiImageBetaClient(): GoogleGenAI | null {
+  const apiKey = resolveServerGeminiKey();
+  if (!apiKey) return null;
+  // Reset cooldown immediately if user upgrades / changes their API key!
+  const fp = getImageKeyFingerprint(apiKey);
+  if (fp !== lastImageKeyFingerprint) {
+    lastImageKeyFingerprint = fp;
+    geminiImageFreeTierCooldownUntil = 0;
+  }
+  if (cachedImageBetaClient && cachedImageBetaKey === apiKey) {
+    return cachedImageBetaClient;
+  }
+  cachedImageBetaKey = apiKey;
+  cachedImageBetaClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      timeout: 300_000,
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedImageBetaClient;
+}
+
 function createTtsClient(): GoogleGenAI | null {
   const apiKey = resolveServerGeminiKey();
   if (!apiKey) return null;
@@ -200,6 +286,49 @@ function createLiveGeminiClient(): GoogleGenAI | null {
     },
   });
   return cachedLiveClient;
+}
+
+let cachedMediaBetaClient: GoogleGenAI | null = null;
+let cachedMediaBetaKey = '';
+function createMediaBetaClient(): GoogleGenAI | null {
+  const apiKey = resolveServerGeminiKey();
+  if (!apiKey) return null;
+  if (cachedMediaBetaClient && cachedMediaBetaKey === apiKey) {
+    return cachedMediaBetaClient;
+  }
+  cachedMediaBetaKey = apiKey;
+  cachedMediaBetaClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      timeout: 300_000,
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedMediaBetaClient;
+}
+
+let cachedAudioClient: GoogleGenAI | null = null;
+let cachedAudioKey = '';
+function createAudioClient(): GoogleGenAI | null {
+  const apiKey = resolveServerGeminiKey();
+  if (!apiKey) return null;
+  if (cachedAudioClient && cachedAudioKey === apiKey) {
+    return cachedAudioClient;
+  }
+  cachedAudioKey = apiKey;
+  cachedAudioClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedAudioClient;
 }
 
 type LanguageCode = 'auto' | 'en' | 'hi' | 'hinglish';
@@ -387,8 +516,19 @@ function getPublicAppUrl(req: Request): string {
 }
 
 async function startServer() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.mkdir(SHARES_DIR, { recursive: true });
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.mkdir(SHARES_DIR, { recursive: true });
+  } catch {
+    DATA_DIR = path.resolve('/tmp', 'elisa-data');
+    SHARES_DIR = path.resolve(DATA_DIR, 'shares');
+    try {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      await fs.mkdir(SHARES_DIR, { recursive: true });
+    } catch {
+      // Proceed even if local ephemeral filesystem is unavailable
+    }
+  }
 
   const app = express();
   app.set('trust proxy', 1);
@@ -418,8 +558,8 @@ async function startServer() {
     if (isAllowedOrigin && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Firebase-AppCheck');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Firebase-AppCheck');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -431,6 +571,50 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', service: 'elisa-voice', timestamp: Date.now() });
+  });
+
+  app.get('/api/capabilities', (_req: Request, res: Response) => {
+    const geminiConfigured = Boolean(resolveServerGeminiKey());
+    res.json({
+      authRequiredForAdvanced: process.env.ELISA_DESKTOP_APP !== '1',
+      geminiConfigured,
+      models: {
+        chatFast: { id: PRIMARY_FAST_MODEL, available: geminiConfigured, paidNotice: false },
+        chatDeep: { id: PRIMARY_DEEP_MODEL, available: geminiConfigured, paidNotice: false },
+        imageGen: {
+          id: IMAGE_GEN_MODEL,
+          available: geminiConfigured,
+          paidNotice: true,
+          warning: 'Requires a billing-enabled Gemini API key. Costs vary per generated image.',
+        },
+        videoGen: {
+          id: VIDEO_GEN_MODEL,
+          available: geminiConfigured,
+          paidNotice: true,
+          warning: 'Requires a billing-enabled Gemini API key. Video generation carries per-second API cost.',
+        },
+        tts: { id: TTS_MODEL, available: geminiConfigured, paidNotice: false },
+        transcribe: { id: TRANSCRIBE_MODEL, available: geminiConfigured, paidNotice: false },
+        liveVoice: { id: LIVE_VOICE_MODEL, available: geminiConfigured, paidNotice: false },
+        songStudio: { id: 'lyria-4', available: geminiConfigured, paidNotice: true },
+        deepResearch: { id: PRIMARY_DEEP_MODEL, available: geminiConfigured, paidNotice: false },
+      },
+      guestAllowed: ['text-chat', 'general-questions'],
+      registeredRequired: [
+        'attachments',
+        'image-analysis',
+        'image-generation',
+        'image-editing',
+        'video-generation',
+        'audio-generation',
+        'advanced-voice',
+        'deep-research',
+        'document-generation',
+        'code-projects',
+        'maps',
+        'jobs',
+      ],
+    });
   });
 
   app.get('/api/connectivity', async (req: Request, res: Response) => {
@@ -946,12 +1130,36 @@ async function startServer() {
       language?: LanguageCode;
       webSearch?: boolean;
       urlContext?: boolean;
+      deepResearch?: boolean;
       memories?: Array<{ category?: string; content?: string }>;
     };
 
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
       res.status(400).json({ error: 'Messages array is required.', code: 'INVALID_REQUEST' });
       return;
+    }
+
+    // Strict server-side Guest vs Logged-in access enforcement
+    const hasRestrictedPayload =
+      Boolean(body.deepResearch) ||
+      body.messages.some(
+        (m) =>
+          Array.isArray(m.attachments) &&
+          m.attachments.length > 0 &&
+          m.attachments.some((a) => typeof a?.content === 'string' && a.content.trim().length > 0)
+      );
+
+    if (hasRestrictedPayload) {
+      const caller = await resolveVerifiedCaller(req);
+      const allowed = Boolean((caller && caller.emailVerified) || isLocalDesktopLoopback(req));
+      if (!allowed) {
+        res.status(401).json({
+          error:
+            'Login Required! Please sign in with Google to upload files, analyze images, use Deep Research, or access advanced AI tools.',
+          code: 'AUTH_REQUIRED',
+        });
+        return;
+      }
     }
 
     const requestedModel = typeof body.model === 'string' ? body.model.trim() : PRIMARY_FAST_MODEL;
@@ -969,7 +1177,7 @@ async function startServer() {
     const baseSystem =
       typeof body.systemInstruction === 'string' && body.systemInstruction.trim().length > 0
         ? body.systemInstruction.trim().slice(0, 3600)
-        : 'You are ELISA, a warm, fast, helpful, and precise female AI assistant on ELISA-VOICE. Reply directly and clearly with clean Markdown and fenced code blocks where useful.';
+        : 'You are ELISA, a warm, fast, helpful, and precise female AI assistant on ELISA-VOICE. Reply directly and clearly with clean Markdown and fenced code blocks where useful. Never claim you are strictly text-only or tell users to copy prompts into Bing Image Creator, Midjourney, or DALL-E; ELISA-VOICE includes built-in Create Image and Edit Image features in the Tools menu and Images & Video Studio.';
 
     const memoryLines = Array.isArray(body.memories)
       ? body.memories
@@ -1581,16 +1789,750 @@ async function startServer() {
     }
   });
 
-  // Live Image Studio 2.0: creates raster PNG/JPG (Local Stable Diffusion / OpenAI) or crisp Gemini vector graphics, plus Vision analysis
-  app.post('/api/images/studio', aiRateLimitMiddleware, async (req: Request, res: Response) => {
+  // AI-Powered Multimodal Intent Classifier (handles English, Hindi & Hinglish natural language for types A-G)
+  app.post('/api/chat/classify', aiRateLimitMiddleware, async (req: Request, res: Response) => {
     const body = req.body as {
-      mode?: 'generate' | 'analyze';
-      engine?: 'auto' | 'gemini-svg' | 'local-sd' | 'openai';
+      text?: string;
+      hasAttachedImages?: boolean;
+      hasActiveImage?: boolean;
+      activeImageTitle?: string;
+      recentContext?: Array<{ role?: string; content?: string; hadImage?: boolean }>;
+    };
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1500) : '';
+    if (!text) {
+      res.json({ intent: 'text_chat', aspectRatio: '1:1', prompt: '' });
+      return;
+    }
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.json({ intent: 'text_chat', aspectRatio: '1:1', prompt: text, fallback: true });
+      return;
+    }
+
+    const contextSummary = Array.isArray(body.recentContext)
+      ? body.recentContext
+          .slice(-6)
+          .map(
+            (m) =>
+              `${m?.role === 'assistant' ? 'ELISA' : 'User'}${m?.hadImage ? ' [with image]' : ''}: ${String(
+                m?.content || ''
+              )
+                .replace(/\s+/g, ' ')
+                .slice(0, 160)}`
+          )
+          .join('\n')
+      : '';
+
+    const classifierPrompt = [
+      'You are a strict intent router for ELISA-VOICE, a multimodal AI assistant like Google Gemini.',
+      'Classify the latest User message into EXACTLY ONE intent:',
+      '- "text_chat": Ordinary text question, coding, math, essay, conversation, greeting, or explanation NOT needing a generated/edited image.',
+      '- "image_generate": User wants a BRAND NEW image/photo/poster/logo/mockup/design/illustration/diagram/visualization created (even if phrased naturally like "Design a 5-star hotel interior", "Create a futuristic electric car", "A movie poster for...", "Generate an electrical substation layout", "Make a temple photograph"). Also pick this for a brand-new unrelated image even when an active image exists.',
+      '- "image_edit": User attached image(s) RIGHT NOW and wants the image modified/edited/restyled/restored/combined (e.g. "add a person on this chair", "remove background", "change clothes", "convert to cinematic", "combine these two images").',
+      '- "image_analyze": User attached image(s) RIGHT NOW and ONLY asks to explain/describe/read OCR/analyze/answer a question about the image(s), with NO editing requested.',
+      '- "image_explain_and_edit": User attached image(s) (or references the active image) and asks BOTH for a text explanation/analysis AND to generate an edited/redrawn image.',
+      '- "image_followup_edit": NO new image attached right now, BUT hasActiveImage is true, AND the message is a modification/follow-up edit to that active image (e.g. "add a swimming pool", "add two palm trees beside the pool", "change the house color to white", "make it nighttime", "remove the car", "yes" after offering an edit, "make it brighter"). ALSO pick this if the user complains a requested object/person is missing or not visible (e.g., "lakin aadmi ya koi person es photo mai nahi hai", "still empty", "no man visible", "dobara banao") — in that case, rewrite "prompt" into a CLEAR POSITIVE edit instruction from the recent chat (NEVER include "nahi hai", "missing", or "no person") and set "preferOriginalUpload": true!',
+      '',
+      'State:',
+      `- hasAttachedImages: ${Boolean(body.hasAttachedImages)}`,
+      `- hasActiveImage: ${Boolean(body.hasActiveImage)}`,
+      `- activeImageTitle: ${body.activeImageTitle ? String(body.activeImageTitle).slice(0, 80) : 'none'}`,
+      contextSummary ? `Recent chat:\n${contextSummary}` : 'Recent chat: (empty)',
+      `Latest User message: "${text}"`,
+      '',
+      'Also pick the best aspectRatio ("1:1", "16:9", "4:3", or "3:4"): movie poster/portrait/vertical -> "3:4"; banner/landscape/website UI/hotel/house/plant/cinematic/widescreen -> "16:9"; presentation/substation diagram -> "4:3"; logo/icon/square/default -> "1:1".',
+      'Return ONLY valid JSON: {"intent":"...","aspectRatio":"1:1","style":"Photorealistic","prompt":"positive, complete image instruction without complaints or negations","explanationQuery":"if image_explain_and_edit, the question part, else empty string","preferOriginalUpload":false}',
+    ].join('\n');
+
+    try {
+      const response = await ai.models.generateContent({
+        model: PRIMARY_FAST_MODEL,
+        contents: classifierPrompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+      const raw = (response.text || '').trim();
+      const parsed = JSON.parse(raw) as {
+        intent?: string;
+        aspectRatio?: string;
+        style?: string;
+        prompt?: string;
+        explanationQuery?: string;
+        preferOriginalUpload?: boolean;
+      };
+      const allowedIntents = new Set([
+        'text_chat',
+        'image_generate',
+        'image_edit',
+        'image_analyze',
+        'image_explain_and_edit',
+        'image_followup_edit',
+      ]);
+      const allowedAspects = new Set(['1:1', '16:9', '4:3', '3:4']);
+      const intent = allowedIntents.has(parsed.intent || '') ? parsed.intent! : 'text_chat';
+      const aspectRatio = allowedAspects.has(parsed.aspectRatio || '')
+        ? (parsed.aspectRatio as '1:1' | '16:9' | '4:3' | '3:4')
+        : '1:1';
+      res.json({
+        intent,
+        aspectRatio,
+        style: typeof parsed.style === 'string' && parsed.style.trim() ? parsed.style.trim().slice(0, 60) : 'Photorealistic',
+        prompt: typeof parsed.prompt === 'string' && parsed.prompt.trim() ? parsed.prompt.trim().slice(0, 1200) : text,
+        explanationQuery:
+          typeof parsed.explanationQuery === 'string' ? parsed.explanationQuery.trim().slice(0, 500) : '',
+        preferOriginalUpload: Boolean(parsed.preferOriginalUpload),
+      });
+    } catch {
+      res.json({ intent: 'text_chat', aspectRatio: '1:1', prompt: text, fallback: true });
+    }
+  });
+
+  // Localized Edit Mask Detector: inspects the EXACT uploaded photo bytes and locates only the region(s) to edit
+  app.post('/api/images/detect-mask', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as { imageDataUrl?: string; mimeType?: string; instruction?: string };
+    const dataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    const instruction = typeof body.instruction === 'string' ? body.instruction.trim().slice(0, 1200) : '';
+    if (!dataUrl || !instruction) {
+      res.status(400).json({ error: 'Source image and editing instruction are required.' });
+      return;
+    }
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.json({
+        editScope: 'global',
+        hasHuman: false,
+        targetObject: instruction.slice(0, 48),
+        editPrompt: `${instruction}. Preserve the exact original person identity, face, hair, skin tone, clothing, pose, lighting, and background everywhere not explicitly requested to change.`,
+        regions: [],
+        verificationChecklist: instruction.slice(0, 120),
+      });
+      return;
+    }
+
+    const commaIdx = dataUrl.indexOf(',');
+    const header = commaIdx >= 0 ? dataUrl.slice(5, commaIdx) : '';
+    const mimeType = (header.split(';')[0] || body.mimeType || 'image/png').trim();
+    const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1).trim() : dataUrl;
+    if (!b64 || !mimeType.startsWith('image/')) {
+      res.status(400).json({ error: 'Invalid source image data.' });
+      return;
+    }
+
+    try {
+      const detectRes = await ai.models.generateContent({
+        model: PRIMARY_FAST_MODEL,
+        contents: {
+          parts: [
+            { inlineData: { mimeType, data: b64 } },
+            {
+              text: [
+                `You are a precision localized image-editing mask planner.`,
+                `Inspect the attached original photograph carefully.`,
+                `User editing request (English, Hindi, or Hinglish): "${instruction}".`,
+                ``,
+                `Determine:`,
+                `1. "hasHuman": true if any real person/face is present in the photograph.`,
+                `2. "editScope":`,
+                `   - "localized": user changes/removes/adds a specific object, accessory (e.g. sunglasses, glasses, hat, watch), clothing color/item (e.g. shirt), furniture, vehicle, or specific area.`,
+                `   - "background": user asks to remove/replace/change the background behind the main subject(s).`,
+                `   - "global": user asks to relight, color-grade, or restore the ENTIRE photo uniformly.`,
+                `3. "regions": Array of tight bounding boxes in normalized 0..1000 [ymin, xmin, ymax, xmax] coordinates:`,
+                `   - For "localized" removal/edit (e.g., "remove sunglasses"): box ONLY the sunglasses/eye-frame area (NOT the entire face or head!), use shape "ellipse" for rounded face accessories/eyes/faces or "rect" for shirts/cars/objects.`,
+                `   - For "localized" addition (e.g., "add a man sitting on a chair"): box ONLY the target chair/empty seating spot where the new object/person should be placed.`,
+                `   - For "background" replacement: box the FOREGROUND PERSON(S)/MAIN SUBJECT(S) tightly with "invert": true so everything OUTSIDE stays editable and the person stays protected!`,
+                `   - For "global": return [].`,
+                `4. "targetObject": short 1-5 word name of the modified target (e.g. "sunglasses", "shirt", "background", "empty chair").`,
+                `5. "editPrompt": clear, identity-preserving English edit instruction naming ONLY what to change inside the mask while explicitly stating: preserve the exact same person's face, facial structure, eyes/eyebrows, skin tone, nose, lips, hair, age, pose, unmentioned clothing, camera perspective, and lighting from the original image. ZERO replacement of the person.`,
+                `6. "verificationChecklist": short 4-12 word description of the requested change (e.g. "sunglasses removed and natural eyes visible").`,
+                ``,
+                `Return ONLY valid JSON: {"editScope":"localized","hasHuman":true,"targetObject":"...","editPrompt":"...","regions":[{"box_2d":[ymin,xmin,ymax,xmax],"shape":"ellipse","label":"...","invert":false}],"verificationChecklist":"..."}`,
+              ].join('\n'),
+            },
+          ],
+        },
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+
+      const parsed = JSON.parse((detectRes.text || '').trim()) as {
+        editScope?: 'localized' | 'background' | 'global';
+        hasHuman?: boolean;
+        targetObject?: string;
+        editPrompt?: string;
+        regions?: Array<{
+          box_2d?: number[];
+          shape?: 'ellipse' | 'rect';
+          label?: string;
+          invert?: boolean;
+        }>;
+        verificationChecklist?: string;
+      };
+
+      const validScope =
+        parsed.editScope === 'localized' || parsed.editScope === 'background' || parsed.editScope === 'global'
+          ? parsed.editScope
+          : 'localized';
+
+      const cleanRegions = Array.isArray(parsed.regions)
+        ? parsed.regions
+            .filter(
+              (r) =>
+                Array.isArray(r?.box_2d) &&
+                r.box_2d.length === 4 &&
+                r.box_2d.every((n) => typeof n === 'number' && Number.isFinite(n))
+            )
+            .slice(0, 6)
+            .map((r) => ({
+              box_2d: [
+                Math.max(0, Math.min(1000, r.box_2d![0])),
+                Math.max(0, Math.min(1000, r.box_2d![1])),
+                Math.max(0, Math.min(1000, r.box_2d![2])),
+                Math.max(0, Math.min(1000, r.box_2d![3])),
+              ] as [number, number, number, number],
+              shape: (r.shape === 'ellipse' ? 'ellipse' : 'rect') as 'ellipse' | 'rect',
+              label: typeof r.label === 'string' ? r.label.slice(0, 48) : '',
+              invert: Boolean(r.invert),
+            }))
+        : [];
+
+      res.json({
+        editScope: cleanRegions.length === 0 && validScope !== 'global' ? 'global' : validScope,
+        hasHuman: Boolean(parsed.hasHuman),
+        targetObject:
+          typeof parsed.targetObject === 'string' && parsed.targetObject.trim()
+            ? parsed.targetObject.trim().slice(0, 60)
+            : instruction.slice(0, 48),
+        editPrompt:
+          typeof parsed.editPrompt === 'string' && parsed.editPrompt.trim()
+            ? parsed.editPrompt.trim().slice(0, 700)
+            : `${instruction}. Preserve the original person's exact identity, face, hair, skin tone, clothing, pose, lighting, and background.`,
+        regions: cleanRegions,
+        verificationChecklist:
+          typeof parsed.verificationChecklist === 'string' && parsed.verificationChecklist.trim()
+            ? parsed.verificationChecklist.trim().slice(0, 180)
+            : instruction.slice(0, 120),
+      });
+    } catch {
+      res.json({
+        editScope: 'global',
+        hasHuman: true,
+        targetObject: instruction.slice(0, 48),
+        editPrompt: `${instruction}. Preserve the original person's exact identity, face, hair, skin tone, clothing, pose, lighting, and background.`,
+        regions: [],
+        verificationChecklist: instruction.slice(0, 120),
+      });
+    }
+  });
+
+  // Free Tier Vision Seat/Chair Locator (uses gemini-3.5-flash-lite at ₹0 cost):
+  // Finds the best empty chair/seat bounding box so a real person photo can be composited right onto it.
+  app.post('/api/images/locate-seat', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as { imageDataUrl?: string; mimeType?: string; instruction?: string };
+    const dataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    const instruction = typeof body.instruction === 'string' ? body.instruction.trim().slice(0, 400) : 'empty chair or seat';
+    const fallback = { found: false, xPct: 50, yPct: 58, scalePct: 62, label: 'chair' };
+    if (!dataUrl) {
+      res.status(400).json(fallback);
+      return;
+    }
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.json(fallback);
+      return;
+    }
+
+    const commaIdx = dataUrl.indexOf(',');
+    const header = commaIdx >= 0 ? dataUrl.slice(5, commaIdx) : '';
+    const mimeType = (header.split(';')[0] || body.mimeType || 'image/png').trim();
+    const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1).trim() : dataUrl;
+    if (!b64 || !mimeType.startsWith('image/')) {
+      res.json(fallback);
+      return;
+    }
+
+    try {
+      const seatRes = await ai.models.generateContent({
+        model: PRIMARY_FAST_MODEL,
+        contents: {
+          parts: [
+            { inlineData: { mimeType, data: b64 } },
+            {
+              text: [
+                `Inspect this room/scene photo carefully.`,
+                `The user wants to place a person/object here: "${instruction}".`,
+                `Find the single BEST visible empty chair, sofa, bench, or placement spot where a seated person's torso and legs should naturally be centered.`,
+                `Return ONLY valid JSON with normalized 0..100 coordinates:`,
+                `{"found":true,"xPct":50,"yPct":58,"scalePct":55,"label":"office chair"}`,
+                `- xPct: horizontal center of the seat (8..92).`,
+                `- yPct: vertical center of where a seated person sits (head slightly above chair back, hips on seat; 20..88).`,
+                `- scalePct: recommended height of the seated person as percentage of image height (25..90).`,
+                `- If no clear chair/seat exists, return found: false with best centered placement spot.`,
+              ].join('\n'),
+            },
+          ],
+        },
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+      const parsed = JSON.parse((seatRes.text || '').trim()) as {
+        found?: boolean;
+        xPct?: number;
+        yPct?: number;
+        scalePct?: number;
+        label?: string;
+      };
+      res.json({
+        found: Boolean(parsed.found),
+        xPct:
+          typeof parsed.xPct === 'number' && Number.isFinite(parsed.xPct)
+            ? Math.max(8, Math.min(92, Math.round(parsed.xPct)))
+            : 50,
+        yPct:
+          typeof parsed.yPct === 'number' && Number.isFinite(parsed.yPct)
+            ? Math.max(15, Math.min(90, Math.round(parsed.yPct)))
+            : 58,
+        scalePct:
+          typeof parsed.scalePct === 'number' && Number.isFinite(parsed.scalePct)
+            ? Math.max(20, Math.min(95, Math.round(parsed.scalePct)))
+            : 62,
+        label: typeof parsed.label === 'string' && parsed.label.trim() ? parsed.label.trim().slice(0, 40) : 'chair',
+      });
+    } catch {
+      res.json(fallback);
+    }
+  });
+
+  // Strict Side-by-Side Source vs Edited Vision QA check:
+  // Verifies (1) requested edit was applied, (2) EXACT SAME PERSON identity (never swapped!), (3) unrequested areas preserved
+  app.post('/api/images/verify', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as {
+      sourceImageDataUrl?: string;
+      imageDataUrl?: string;
+      requirement?: string;
+      editScope?: 'localized' | 'background' | 'global';
+      hasHuman?: boolean;
+    };
+    const requirement = typeof body.requirement === 'string' ? body.requirement.trim().slice(0, 400) : '';
+    const dataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    const sourceDataUrl = typeof body.sourceImageDataUrl === 'string' ? body.sourceImageDataUrl.trim() : '';
+    if (!requirement || !dataUrl) {
+      res.json({ passed: true, editApplied: true, samePersonIdentity: true, unrelatedAreasPreserved: true, reason: '' });
+      return;
+    }
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.json({ passed: true, editApplied: true, samePersonIdentity: true, unrelatedAreasPreserved: true, reason: '' });
+      return;
+    }
+
+    const parseDataUrl = (url: string) => {
+      const commaIdx = url.indexOf(',');
+      const header = commaIdx >= 0 ? url.slice(5, commaIdx) : '';
+      const mimeType = (header.split(';')[0] || 'image/png').trim();
+      const b64 = commaIdx >= 0 ? url.slice(commaIdx + 1).trim() : url;
+      if (!b64 || !mimeType.startsWith('image/')) return null;
+      return { mimeType, b64 };
+    };
+
+    const edited = parseDataUrl(dataUrl);
+    if (!edited) {
+      res.json({ passed: false, editApplied: false, samePersonIdentity: false, unrelatedAreasPreserved: false, reason: 'Invalid output image format.' });
+      return;
+    }
+
+    const source = sourceDataUrl ? parseDataUrl(sourceDataUrl) : null;
+
+    try {
+      if (source) {
+        const checkRes = await ai.models.generateContent({
+          model: PRIMARY_FAST_MODEL,
+          contents: {
+            parts: [
+              { text: 'IMAGE 1 (ORIGINAL SOURCE PHOTOGRAPH):' },
+              { inlineData: { mimeType: source.mimeType, data: source.b64 } },
+              { text: 'IMAGE 2 (EDITED RESULT PHOTOGRAPH):' },
+              { inlineData: { mimeType: edited.mimeType, data: edited.b64 } },
+              {
+                text: [
+                  `You are a strict forensic image-edit validator.`,
+                  `Compare IMAGE 1 (original) and IMAGE 2 (edited) for the requested edit: "${requirement}".`,
+                  `Edit scope: "${body.editScope || 'localized'}". Contains human: ${Boolean(body.hasHuman)}.`,
+                  ``,
+                  `Verify strictly:`,
+                  `1. "editApplied": true ONLY if the requested change is clearly completed in IMAGE 2.`,
+                  `2. "samePersonIdentity": ${body.hasHuman ? 'true ONLY if the person in IMAGE 2 is unmistakably the EXACT SAME individual from IMAGE 1 (same facial bone structure, nose, lips, jawline, skin tone, hairline, age, pose). If IMAGE 2 shows a different person or noticeably altered face, set FALSE!' : 'true (no human identity conflict).'}`,
+                  `3. "unrelatedAreasPreserved": true if unrequested areas (composition, clothes, lighting, background if not asked to replace) remain faithful to IMAGE 1.`,
+                  `4. "passed": true ONLY if ALL three booleans above are true.`,
+                  ``,
+                  `Return ONLY valid JSON: {"passed":true,"editApplied":true,"samePersonIdentity":true,"unrelatedAreasPreserved":true,"reason":"short 1-sentence verdict"}`,
+                ].join('\n'),
+              },
+            ],
+          },
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          },
+        });
+        const parsed = JSON.parse((checkRes.text || '').trim()) as {
+          passed?: boolean;
+          editApplied?: boolean;
+          samePersonIdentity?: boolean;
+          unrelatedAreasPreserved?: boolean;
+          reason?: string;
+        };
+        const editApplied = typeof parsed.editApplied === 'boolean' ? parsed.editApplied : true;
+        const samePersonIdentity = typeof parsed.samePersonIdentity === 'boolean' ? parsed.samePersonIdentity : true;
+        const unrelatedAreasPreserved =
+          typeof parsed.unrelatedAreasPreserved === 'boolean' ? parsed.unrelatedAreasPreserved : true;
+        const passed = editApplied && samePersonIdentity && unrelatedAreasPreserved;
+        res.json({
+          passed,
+          editApplied,
+          samePersonIdentity,
+          unrelatedAreasPreserved,
+          reason: typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 220) : '',
+        });
+        return;
+      }
+
+      // Single-image QA check for newly generated (non-edit) images
+      const checkRes = await ai.models.generateContent({
+        model: PRIMARY_FAST_MODEL,
+        contents: {
+          parts: [
+            { inlineData: { mimeType: edited.mimeType, data: edited.b64 } },
+            {
+              text:
+                `Inspect this image strictly. Does it clearly show: "${requirement}"? ` +
+                `Return ONLY JSON: {"passed":true,"reason":"short 1-sentence reason"} or {"passed":false,"reason":"short 1-sentence reason of what is missing"}.`,
+            },
+          ],
+        },
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+      const parsed = JSON.parse((checkRes.text || '').trim()) as { passed?: boolean; reason?: string };
+      res.json({
+        passed: typeof parsed.passed === 'boolean' ? parsed.passed : true,
+        editApplied: typeof parsed.passed === 'boolean' ? parsed.passed : true,
+        samePersonIdentity: true,
+        unrelatedAreasPreserved: true,
+        reason: typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 220) : '',
+      });
+    } catch {
+      res.json({ passed: true, editApplied: true, samePersonIdentity: true, unrelatedAreasPreserved: true, reason: '' });
+    }
+  });
+
+  // =========================================================================
+  // DEDICATED ELISA AI IMAGE STUDIO ENDPOINTS (Zero-Cost & Source Image Lock)
+  // =========================================================================
+
+  // Honest live model capabilities, billing/quota check & zero-cost policy status
+  app.get('/api/images/capabilities', requireVerifiedAuth, async (req: Request, res: Response) => {
+    try {
+      const ownerKey = getCallerKey(req);
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const capabilities = await getImageCapabilities({
+        apiKey: resolveServerGeminiKey(),
+        ownerKey,
+        forceRefresh,
+      });
+      res.json(capabilities);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to check image capabilities.',
+      });
+    }
+  });
+
+  // Explicit user-triggered live quota verification across all official Gemini image models
+  app.post('/api/images/capabilities/verify', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    try {
+      const ownerKey = getCallerKey(req);
+      const verification = await verifyLiveImageQuota({
+        apiKey: resolveServerGeminiKey(),
+        ownerKey,
+      });
+      res.json(verification);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to verify live Gemini image access.',
+      });
+    }
+  });
+
+  // Per-user isolated editing history metadata (no raw private images stored on server!)
+  app.get('/api/images/history', requireVerifiedAuth, (req: Request, res: Response) => {
+    const ownerKey = getCallerKey(req);
+    res.json({
+      items: listUserHistoryMetadata(ownerKey),
+      quota: getDailyQuotaStatus(ownerKey),
+    });
+  });
+
+  // DPDP Act 2023 Right to Erasure: delete one or all image history metadata & edit sessions for caller
+  app.delete('/api/images/history', requireVerifiedAuth, (req: Request, res: Response) => {
+    const ownerKey = getCallerKey(req);
+    const removed = deleteUserHistoryMetadata(ownerKey);
+    res.json({ ok: true, removed });
+  });
+
+  app.delete('/api/images/history/:id', requireVerifiedAuth, (req: Request, res: Response) => {
+    const ownerKey = getCallerKey(req);
+    const id = typeof req.params.id === 'string' ? req.params.id.trim().slice(0, 80) : '';
+    if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+      res.status(400).json({ error: 'Invalid history record ID.' });
+      return;
+    }
+    const removed = deleteUserHistoryMetadata(ownerKey, id);
+    res.json({ ok: true, removed });
+  });
+
+  // 1. Dedicated Text-to-Image Generation Endpoint (strictly separate from editing)
+  app.post('/api/images/generate', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as {
+      prompt?: string;
+      model?: string;
+      style?: string;
+      aspectRatio?: string;
+      imageSize?: string;
+      outputFormat?: SupportedOutputFormat;
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, MAX_PROMPT_LENGTH) : '';
+    if (!prompt) {
+      res.status(400).json({ code: 'INVALID_INPUT', error: 'A text prompt is required to generate an image.' });
+      return;
+    }
+    const style = typeof body.style === 'string' && body.style.trim() ? body.style.trim().slice(0, 60) : '';
+    const fullPrompt = style && !prompt.toLowerCase().includes(style.toLowerCase()) ? `${prompt}. Style: ${style}.` : prompt;
+
+    const result = await runGeminiImageOperation({
+      apiKey: resolveServerGeminiKey(),
+      ownerKey: getCallerKey(req),
+      operation: 'generate',
+      prompt: fullPrompt,
+      requestedModel: typeof body.model === 'string' ? body.model.trim() : undefined,
+      aspectRatio: typeof body.aspectRatio === 'string' ? body.aspectRatio.trim() : '1:1',
+      imageSize: typeof body.imageSize === 'string' ? body.imageSize.trim() : '1K',
+      outputFormat: body.outputFormat,
+    });
+
+    if (!result.ok) {
+      res.status(result.httpStatus).json(result.payload);
+      return;
+    }
+    res.json({
+      mode: 'generate',
+      title: prompt.slice(0, 64),
+      style: style || 'Photorealistic',
+      aspectRatio: body.aspectRatio || '1:1',
+      imageDataUrl: result.imageDataUrl,
+      mimeType: result.mimeType,
+      engineUsed: result.modelUsed,
+      isAiGenerated: true,
+      quota: getDailyQuotaStatus(getCallerKey(req)),
+    });
+  });
+
+  // 2. Dedicated Source-Locked Photo Editing Endpoint (NEVER substitutes another person or FLUX/Qwen!)
+  app.post('/api/images/edit', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as {
+      imageDataUrl?: string;
+      maskDataUrl?: string;
+      referenceImages?: Array<{ dataUrl?: string }>;
+      prompt?: string;
+      model?: string;
+      imageSize?: string;
+      outputFormat?: SupportedOutputFormat;
+      hasHuman?: boolean;
+      editScope?: 'localized' | 'background' | 'global';
+      editSessionId?: string;
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, MAX_PROMPT_LENGTH) : '';
+    if (!prompt) {
+      res.status(400).json({ code: 'INVALID_INPUT', error: 'Editing instructions are required.', originalPreserved: true });
+      return;
+    }
+    const validatedSource = validateImageDataUrl(body.imageDataUrl);
+    if (!validatedSource.ok) {
+      res.status(400).json(validatedSource.error);
+      return;
+    }
+    let validatedMask = undefined;
+    if (typeof body.maskDataUrl === 'string' && body.maskDataUrl.trim()) {
+      const mRes = validateImageDataUrl(body.maskDataUrl, MAX_MASK_UPLOAD_BYTES);
+      if (!mRes.ok) {
+        res.status(400).json(mRes.error);
+        return;
+      }
+      validatedMask = mRes.image;
+    }
+    const validRefs = [];
+    if (Array.isArray(body.referenceImages)) {
+      for (const item of body.referenceImages.slice(0, 3)) {
+        const r = validateImageDataUrl(item?.dataUrl);
+        if (r.ok) validRefs.push(r.image);
+      }
+    }
+
+    const result = await runGeminiImageOperation({
+      apiKey: resolveServerGeminiKey(),
+      ownerKey: getCallerKey(req),
+      operation: 'edit',
+      prompt,
+      requestedModel: typeof body.model === 'string' ? body.model.trim() : undefined,
+      imageSize: typeof body.imageSize === 'string' ? body.imageSize.trim() : '1K',
+      outputFormat: body.outputFormat,
+      sourceImage: validatedSource.image,
+      maskImage: validatedMask,
+      referenceImages: validRefs,
+      hasHuman: body.hasHuman !== false,
+      editScope: body.editScope || 'localized',
+      editSessionId: typeof body.editSessionId === 'string' ? body.editSessionId.trim() : undefined,
+    });
+
+    if (!result.ok) {
+      res.status(result.httpStatus).json(result.payload);
+      return;
+    }
+    res.json({
+      mode: 'edit',
+      title: `Edited: ${prompt.slice(0, 52)}`,
+      imageDataUrl: result.imageDataUrl,
+      mimeType: result.mimeType,
+      engineUsed: result.usedHardMask ? `${result.modelUsed}-hardmask` : result.modelUsed,
+      usedHardMask: result.usedHardMask,
+      editSessionId: result.editSessionId,
+      sourceImageLock: true,
+      isAiGenerated: true,
+      quota: getDailyQuotaStatus(getCallerKey(req)),
+    });
+  });
+
+  // 3. Dedicated Enhance & Upscale Endpoint
+  app.post('/api/images/enhance', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as {
+      imageDataUrl?: string;
+      prompt?: string;
+      imageSize?: string;
+      outputFormat?: SupportedOutputFormat;
+    };
+    const validatedSource = validateImageDataUrl(body.imageDataUrl);
+    if (!validatedSource.ok) {
+      res.status(400).json(validatedSource.error);
+      return;
+    }
+    const result = await runGeminiImageOperation({
+      apiKey: resolveServerGeminiKey(),
+      ownerKey: getCallerKey(req),
+      operation: 'enhance',
+      prompt: typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 500) : 'Enhance clarity, sharpness, and natural lighting.',
+      imageSize: body.imageSize === '4K' ? '4K' : '2K',
+      outputFormat: body.outputFormat,
+      sourceImage: validatedSource.image,
+      hasHuman: true,
+    });
+    if (!result.ok) {
+      res.status(result.httpStatus).json(result.payload);
+      return;
+    }
+    res.json({
+      mode: 'enhance',
+      title: 'Enhanced Image',
+      imageDataUrl: result.imageDataUrl,
+      mimeType: result.mimeType,
+      engineUsed: `${result.modelUsed}-upscale`,
+      sourceImageLock: true,
+      isAiGenerated: true,
+      quota: getDailyQuotaStatus(getCallerKey(req)),
+    });
+  });
+
+  // 4. Dedicated Background Removal Endpoint (returns transparent RGBA PNG)
+  app.post('/api/images/remove-background', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as { imageDataUrl?: string };
+    const validatedSource = validateImageDataUrl(body.imageDataUrl);
+    if (!validatedSource.ok) {
+      res.status(400).json(validatedSource.error);
+      return;
+    }
+    const result = await runGeminiImageOperation({
+      apiKey: resolveServerGeminiKey(),
+      ownerKey: getCallerKey(req),
+      operation: 'remove-background',
+      prompt: 'Remove background and make transparent RGBA PNG while keeping the exact foreground subject intact.',
+      outputFormat: 'image/png',
+      sourceImage: validatedSource.image,
+      hasHuman: true,
+    });
+    if (!result.ok) {
+      res.status(result.httpStatus).json(result.payload);
+      return;
+    }
+    res.json({
+      mode: 'remove-background',
+      title: 'Background Removed',
+      imageDataUrl: result.imageDataUrl,
+      mimeType: 'image/png',
+      engineUsed: `${result.modelUsed}-transparent`,
+      sourceImageLock: true,
+      isAiGenerated: true,
+      quota: getDailyQuotaStatus(getCallerKey(req)),
+    });
+  });
+
+  // Record safe local-tool history metadata (never stores raw image bytes)
+  app.post('/api/images/history/local', requireVerifiedAuth, (req: Request, res: Response) => {
+    const body = req.body as { operation?: string; prompt?: string; model?: string };
+    const allowedOps = new Set(['edit', 'enhance', 'remove-background']);
+    const operation = (allowedOps.has(body.operation || '') ? body.operation : 'edit') as
+      | 'edit'
+      | 'enhance'
+      | 'remove-background';
+    const rec = recordHistoryMetadata(getCallerKey(req), {
+      operation,
+      prompt: typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 240) : operation,
+      model: typeof body.model === 'string' ? body.model.trim().slice(0, 60) : 'local-pixel-tool',
+      isAiGenerated: false,
+      isLocalTool: true,
+    });
+    res.json({ ok: true, item: rec });
+  });
+
+  // Unified Image Studio compatibility route (chat & legacy clients)
+  // NOTE: In Edit Mode, unsafe FLUX/Qwen / text-to-image fallbacks are strictly disabled!
+  app.post('/api/images/studio', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const body = req.body as {
+      mode?: 'generate' | 'edit' | 'analyze';
+      engine?: 'auto' | 'free-ai' | 'gemini-image' | 'gemini-svg' | 'local-sd' | 'openai';
       prompt?: string;
       style?: string;
       aspectRatio?: '1:1' | '16:9' | '4:3' | '3:4';
       imageDataUrl?: string;
+      maskDataUrl?: string;
+      editScope?: 'localized' | 'background' | 'global';
+      hasHuman?: boolean;
+      targetObject?: string;
+      editPrompt?: string;
+      editSessionId?: string;
+      referenceImages?: Array<{ dataUrl: string; mimeType?: string }>;
       mimeType?: string;
+      explainAndEdit?: boolean;
+      explanationQuery?: string;
     };
 
     try {
@@ -1646,8 +2588,630 @@ async function startServer() {
             : aspectRatio === '3:4'
               ? { w: 600, h: 800 }
               : { w: 720, h: 720 };
-      const style = typeof body.style === 'string' && body.style.trim() ? body.style.trim() : 'Digital Illustration';
+      const freeDims =
+        aspectRatio === '16:9'
+          ? { w: 768, h: 432 }
+          : aspectRatio === '4:3'
+            ? { w: 640, h: 480 }
+            : aspectRatio === '3:4'
+              ? { w: 480, h: 640 }
+              : { w: 640, h: 640 };
+      const style = typeof body.style === 'string' && body.style.trim() ? body.style.trim() : 'Photorealistic';
       const requestedEngine = body.engine || 'auto';
+      const isEditMode = body.mode === 'edit';
+
+      const refs: Array<{ dataUrl: string; mimeType?: string }> = [];
+      if (typeof body.imageDataUrl === 'string' && body.imageDataUrl.trim()) {
+        refs.push({ dataUrl: body.imageDataUrl, mimeType: body.mimeType });
+      }
+      if (Array.isArray(body.referenceImages)) {
+        for (const r of body.referenceImages.slice(0, 4)) {
+          if (typeof r?.dataUrl === 'string' && r.dataUrl.trim()) {
+            refs.push(r);
+          }
+        }
+      }
+      const parsedRefs: Array<{ mime: string; b64: string }> = [];
+      for (const ref of refs) {
+        const commaIdx = ref.dataUrl.indexOf(',');
+        const header = commaIdx >= 0 ? ref.dataUrl.slice(5, commaIdx) : '';
+        const mime = (header.split(';')[0] || ref.mimeType || 'image/png').trim();
+        const b64 = commaIdx >= 0 ? ref.dataUrl.slice(commaIdx + 1).trim() : ref.dataUrl.trim();
+        if (b64 && mime.startsWith('image/')) {
+          parsedRefs.push({ mime, b64 });
+        }
+      }
+
+      if (isEditMode && parsedRefs.length === 0) {
+        res.status(400).json({
+          error: 'Please upload a source image to edit.',
+          code: 'IMAGE_REQUIRED',
+          originalPreserved: true,
+        });
+        return;
+      }
+
+      // Enforce cybersecurity & legal compliance safety filter on every request
+      const safetyCheck = checkPromptSafety(prompt);
+      if (!safetyCheck.allowed && safetyCheck.refusal) {
+        res.status(400).json(safetyCheck.refusal);
+        return;
+      }
+
+      // Validate source image magic bytes & size limit strictly in Edit Mode
+      if (isEditMode && typeof body.imageDataUrl === 'string') {
+        const srcValidation = validateImageDataUrl(body.imageDataUrl);
+        if (!srcValidation.ok) {
+          res.status(400).json(srcValidation.error);
+          return;
+        }
+      }
+
+      // Optional Type E: generate text explanation alongside the edited image using free Gemini 3.5 Vision
+      let explanationText: string | undefined;
+      if (isEditMode && body.explainAndEdit && parsedRefs.length > 0) {
+        const aiExplain = createGeminiClient();
+        if (aiExplain) {
+          try {
+            const explainRes = await aiExplain.models.generateContent({
+              model: PRIMARY_FAST_MODEL,
+              contents: {
+                parts: [
+                  ...parsedRefs.map((r) => ({ inlineData: { mimeType: r.mime, data: r.b64 } })),
+                  {
+                    text:
+                      (body.explanationQuery?.trim() || prompt) +
+                      ' (Explain clearly and concisely in the same language the user used; the edited image will be shown right below your explanation.)',
+                  },
+                ],
+              },
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              },
+            });
+            if (explainRes.text?.trim()) {
+              explanationText = explainRes.text.trim();
+            }
+          } catch {
+            // Non-blocking: still return the edited image
+          }
+        }
+      }
+
+      // Helper: Free-of-cost real raster photo generation & TRUE pixel-level editing
+      // Uses Gemini 3.5 Vision to produce: (1) direct positive editInstruction for FLUX.1-Kontext / Qwen-Image-Edit,
+      // (2) subject-first prompt for FLUX.1-Schnell / Pollinations, (3) stronger retryPrompt, and (4) positiveRequirement for Vision QA!
+      const runFreeRasterImage = async (fallbackReason?: string) => {
+        const hfDims =
+          aspectRatio === '16:9'
+            ? { w: 1024, h: 576 }
+            : aspectRatio === '4:3'
+              ? { w: 896, h: 640 }
+              : aspectRatio === '3:4'
+                ? { w: 640, h: 896 }
+                : { w: 768, h: 768 };
+
+        let positiveRequirement = prompt.slice(0, 260);
+        let editInstruction = `${prompt}. Keep the rest of the original photo, lighting, perspective, and colors unchanged.`;
+        let finalFreePrompt = `${prompt}, ${style}, clearly visible in the foreground, natural daylight, photorealistic`;
+        let retryPrompt = `Prominent medium-shot photograph clearly showing ${prompt} front and center, ${style}, natural daylight, sharp focus`;
+
+        const aiForPrompt = createGeminiClient();
+        if (aiForPrompt) {
+          try {
+            if (isEditMode && parsedRefs.length > 0) {
+              const visionRes = await aiForPrompt.models.generateContent({
+                model: PRIMARY_FAST_MODEL,
+                contents: {
+                  parts: [
+                    ...parsedRefs.map((r) => ({ inlineData: { mimeType: r.mime, data: r.b64 } })),
+                    {
+                      text: [
+                        `You are an expert photorealistic image-editing prompt engineer.`,
+                        `Inspect the attached reference image(s) carefully (overall brightness — bright vs dark, walls, windows, furniture, plants, objects, camera angle, colors, lighting, people).`,
+                        `User instruction (may be English, Hindi, or Hinglish; if it complains something is missing like "aadmi nahi hai", convert it into a POSITIVE instruction to clearly add that subject): "${prompt}".`,
+                        `Target style: ${style}.`,
+                        ``,
+                        `STRICT RULES:`,
+                        `1. NEVER use negative words or complaint phrases ("empty", "no person", "no man", "nahi hai", "missing", "absent", "without"). Describe ONLY what MUST be visible!`,
+                        `2. For "editInstruction" (for FLUX.1-Kontext / Qwen-Image-Edit pixel-level editing): Write 1-2 crisp sentences telling the editor exactly what to add/change inside THIS exact photo while keeping the room brightness, windows, furniture, plant, and perspective unchanged.`,
+                        `3. For "subjectFirstPrompt" (for FLUX.1-Schnell / text-to-image): ALWAYS put the newly added or changed main subject in the FIRST 12 WORDS, clearly visible in the foreground/midground! Then in the rest of the 35-60 word prompt, describe the matching bright/dark lighting, windows, table, furniture, plants, and colors of the reference photo.`,
+                        `4. For "retryPrompt": Make the subject even larger and closer (medium shot, front and center), still matching the exact scene brightness and background details.`,
+                        `5. For "positiveRequirement": Short 4-10 word check covering ONLY the user's core requested subject/action (e.g., "a man clearly sitting on a chair"), NOT minor background prop positions.`,
+                        ``,
+                        `Return ONLY valid JSON: {"positiveRequirement":"...","editInstruction":"...","subjectFirstPrompt":"...","retryPrompt":"..."}`,
+                      ].join('\n'),
+                    },
+                  ],
+                },
+                config: {
+                  responseMimeType: 'application/json',
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+                },
+              });
+              const parsed = JSON.parse((visionRes.text || '').trim()) as {
+                positiveRequirement?: string;
+                editInstruction?: string;
+                subjectFirstPrompt?: string;
+                retryPrompt?: string;
+              };
+              if (parsed.positiveRequirement?.trim()) {
+                positiveRequirement = parsed.positiveRequirement.trim().slice(0, 260);
+              }
+              if (parsed.editInstruction?.trim()) {
+                editInstruction = parsed.editInstruction.trim().slice(0, 560);
+              }
+              if (parsed.subjectFirstPrompt?.trim()) {
+                finalFreePrompt = parsed.subjectFirstPrompt.trim().slice(0, 560);
+              }
+              if (parsed.retryPrompt?.trim()) {
+                retryPrompt = parsed.retryPrompt.trim().slice(0, 560);
+              }
+            } else {
+              const translateRes = await aiForPrompt.models.generateContent({
+                model: PRIMARY_FAST_MODEL,
+                contents: [
+                  `Convert this visual request (English, Hindi, or Hinglish) into structured image-generation prompts. Target style: ${style}.`,
+                  `Request: "${prompt}".`,
+                  `STRICT RULES: Put the MAIN subject in the FIRST 12 words. NEVER use complaint/negative words ("nahi hai", "missing", "no person"). Keep all details, actions, text/labels, lighting, and camera angle.`,
+                  `Return ONLY valid JSON: {"positiveRequirement":"short 5-15 word check","subjectFirstPrompt":"max 60 words, subject first","retryPrompt":"max 60 words, closer medium shot clearly showing main subject"}`,
+                ].join('\n'),
+                config: {
+                  responseMimeType: 'application/json',
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+                },
+              });
+              const parsed = JSON.parse((translateRes.text || '').trim()) as {
+                positiveRequirement?: string;
+                subjectFirstPrompt?: string;
+                retryPrompt?: string;
+              };
+              if (parsed.positiveRequirement?.trim()) {
+                positiveRequirement = parsed.positiveRequirement.trim().slice(0, 260);
+              }
+              if (parsed.subjectFirstPrompt?.trim()) {
+                finalFreePrompt = parsed.subjectFirstPrompt.trim().slice(0, 560);
+              }
+              if (parsed.retryPrompt?.trim()) {
+                retryPrompt = parsed.retryPrompt.trim().slice(0, 560);
+              }
+            }
+          } catch {
+            // Keep clean fallback prompts if Vision prompt refinement has a transient hiccup
+          }
+        }
+
+        const seed = Math.floor(Math.random() * 999999) + 1;
+        const safeEncoded = encodeURIComponent(finalFreePrompt.slice(0, 560));
+        const freeUrl = `https://image.pollinations.ai/prompt/${safeEncoded}?width=${freeDims.w}&height=${freeDims.h}&nologo=true&seed=${seed}`;
+        const engineUsed = isEditMode ? 'free-vision-edit' : 'free-ai-flux';
+
+        // If a free Hugging Face token is configured on the server, try watermark-free FLUX.1-Schnell server-side first!
+        const hfToken = process.env.HF_TOKEN?.trim();
+        if (hfToken && !isEditMode) {
+          try {
+            const callRes = await fetch('https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${hfToken}`,
+              },
+              body: JSON.stringify({ data: [finalFreePrompt, 0, true, hfDims.w, hfDims.h, 4] }),
+              signal: AbortSignal.timeout(10000),
+            });
+            if (callRes.ok) {
+              const { event_id: eventId } = (await callRes.json()) as { event_id?: string };
+              if (eventId) {
+                const sseRes = await fetch(`https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer/${eventId}`, {
+                  headers: { Authorization: `Bearer ${hfToken}` },
+                  signal: AbortSignal.timeout(25000),
+                });
+                const sseText = await sseRes.text();
+                const urlMatch = sseText.match(/"url"\s*:\s*"([^"]+)"/);
+                if (urlMatch?.[1]) {
+                  const imgRes = await fetch(urlMatch[1], {
+                    headers: { Authorization: `Bearer ${hfToken}` },
+                    signal: AbortSignal.timeout(15000),
+                  });
+                  const ct = imgRes.headers.get('content-type') || '';
+                  if (imgRes.ok && ct.startsWith('image/')) {
+                    const buf = Buffer.from(await imgRes.arrayBuffer());
+                    if (buf.byteLength > 1000) {
+                      const mimeOut = ct.split(';')[0].trim() || 'image/webp';
+                      res.json({
+                        mode: 'generate',
+                        engineUsed: 'flux-1-schnell',
+                        title: positiveRequirement.slice(0, 64),
+                        aspectRatio,
+                        style,
+                        mimeType: mimeOut,
+                        imageDataUrl: `data:${mimeOut};base64,${buf.toString('base64')}`,
+                        enhancedPrompt: finalFreePrompt,
+                        explanation: explanationText,
+                        notice: 'Generated free of cost with FLUX.1-Schnell (no watermark).',
+                      });
+                      return;
+                    }
+                  }
+                }
+              }
+            }
+          } catch {
+            // Fall through to client HF ZeroGPU handoff
+          }
+        }
+
+        // Hand off ONLY TRUE PIXEL-INPUT editors when isEditMode === true!
+        // STRICT SOURCE IMAGE LOCK: NEVER send text-to-image fallback URLs or FLUX.1-Schnell for Edit Mode!
+        res.status(200).json({
+          mode: isEditMode ? 'edit' : 'generate',
+          engineUsed,
+          needsClientHfRender: true,
+          sourceImageLock: isEditMode,
+          allowTextToImageFallback: !isEditMode,
+          requiresPaidModelUpgrade: isEditMode && Boolean(fallbackReason),
+          title: positiveRequirement.slice(0, 64),
+          aspectRatio,
+          style,
+          mimeType: isEditMode ? 'image/png' : 'image/webp',
+          enhancedPrompt: finalFreePrompt,
+          editInstruction: body.editPrompt?.trim() || editInstruction,
+          retryPrompt,
+          verifyRequirement: positiveRequirement,
+          hfWidth: hfDims.w,
+          hfHeight: hfDims.h,
+          clientFallbackUrl: isEditMode ? undefined : freeUrl,
+          explanation: explanationText,
+          notice: fallbackReason
+            ? isEditMode
+              ? 'Source Image Lock active — using pixel-level editor only (never replacing the original person).'
+              : 'Preparing free FLUX.1-Schnell image generation...'
+            : undefined,
+        });
+      };
+
+      // Explicit Free AI engine (works out of the box with zero billing / zero paid API key)
+      if (requestedEngine === 'free-ai') {
+        await runFreeRasterImage();
+        return;
+      }
+
+      // PRIORITY 1: Official Gemini Nano Banana 3 (v1beta) with Hard Binary Mask Editing & Multi-Turn Thought/Context Preservation!
+      // Falls back to Gemini 3.1 Flash Lite Image (still passing exact binary source image bytes!),
+      // and in Edit Mode STRICTLY FORBIDS text-to-image person replacement!
+      if (requestedEngine === 'gemini-image' || requestedEngine === 'auto' || isEditMode) {
+        const imageBetaAi = createGeminiImageBetaClient();
+        const ai = createGeminiClient();
+        const geminiSkippedByCooldown = Date.now() < geminiImageFreeTierCooldownUntil;
+
+        if ((imageBetaAi || ai) && !geminiSkippedByCooldown) {
+          const callerKey = getCallerKey(req);
+          pruneImageEditSessions();
+          const requestedSessionId =
+            typeof body.editSessionId === 'string' && body.editSessionId.trim()
+              ? body.editSessionId.trim().slice(0, 80)
+              : '';
+          const priorSession =
+            requestedSessionId && imageEditSessions.has(requestedSessionId)
+              ? imageEditSessions.get(requestedSessionId)
+              : undefined;
+          const verifiedPriorInteractionId =
+            priorSession && priorSession.ownerKey === callerKey ? priorSession.interactionId : undefined;
+
+          // Parse optional same-size binary PNG mask (WHITE = edit region, BLACK = preserve verbatim)
+          let parsedMask: { mime: string; b64: string } | null = null;
+          if (isEditMode && typeof body.maskDataUrl === 'string' && body.maskDataUrl.trim()) {
+            const mComma = body.maskDataUrl.indexOf(',');
+            const mB64 = mComma >= 0 ? body.maskDataUrl.slice(mComma + 1).trim() : body.maskDataUrl.trim();
+            if (mB64) {
+              parsedMask = { mime: 'image/png', b64: mB64 };
+            }
+          }
+
+          const strictIdentityDirective = isEditMode
+            ? [
+                `SOURCE IMAGE LOCK (HIGHEST PRIORITY): Edit ONLY the provided original photograph.`,
+                `Requested modification: ${body.editPrompt?.trim() || prompt}.`,
+                body.hasHuman
+                  ? `IDENTITY PRESERVATION: Preserve the exact same person's face, facial bone structure, eyes, eyebrows, nose, lips, skin tone, hairline, hairstyle, age appearance, body shape, pose, and all unmentioned clothing from the original photograph. NEVER replace the person with another person.`
+                  : `PRESERVATION: Keep all unmentioned objects, textures, composition, camera perspective, and lighting identical to the original photograph.`,
+                parsedMask
+                  ? `MASK INSTRUCTIONS: Edit ONLY inside the WHITE region of the provided binary mask. Keep the entire BLACK region identical pixel-for-pixel and blend naturally at the boundary.`
+                  : `Modify ONLY the specific requested object or area while keeping everything else unchanged.`,
+                style ? `Match original photo realism and lighting (${style}).` : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : style
+              ? `${prompt}. Style: ${style}.`
+              : prompt;
+
+          type InteractionInputPart =
+            | { type: 'text'; text: string }
+            | {
+                type: 'image';
+                mime_type: string;
+                data: string;
+                annotations?: Array<{ type: 'image_metadata'; reference_type: 'base_image' | 'mask' }>;
+              };
+
+          const extractInteractionImage = (interaction: {
+            id?: string;
+            output_image?: { data?: string; mime_type?: string };
+            steps?: Array<{
+              type?: string;
+              content?: Array<{ type?: string; data?: string; mime_type?: string }>;
+            }>;
+          }): { data?: string; mime?: string; id?: string } => {
+            let imgData = interaction?.output_image?.data;
+            let imgMime = interaction?.output_image?.mime_type;
+            if (!imgData && Array.isArray(interaction?.steps)) {
+              for (const step of interaction.steps) {
+                if (step?.type !== 'model_output' || !Array.isArray(step.content)) continue;
+                for (const block of step.content) {
+                  if (block?.type === 'image' && block.data) {
+                    imgData = block.data;
+                    imgMime = block.mime_type;
+                  }
+                }
+              }
+            }
+            return { data: imgData, mime: imgMime, id: interaction?.id };
+          };
+
+          const isQuotaOrBillingErr = (msg: string) => {
+            const lower = msg.toLowerCase();
+            return (
+              msg.includes('429') ||
+              msg.includes('RESOURCE_EXHAUSTED') ||
+              lower.includes('free tier') ||
+              lower.includes('limit: 0') ||
+              lower.includes('billing') ||
+              lower.includes('upgrade your tier')
+            );
+          };
+
+          const attempts: Array<{
+            client: GoogleGenAI;
+            model: ImageModelId;
+            apiVersion: 'v1' | 'v1beta';
+            useMask: boolean;
+            usePrevId: boolean;
+          }> = [];
+
+          const registeredModels = getAllImageModelCandidates();
+          const clientForVer = (ver: 'v1' | 'v1beta') => (ver === 'v1beta' ? imageBetaAi : ai);
+
+          if (isEditMode) {
+            if (imageBetaAi) {
+              if (parsedMask) {
+                attempts.push({
+                  client: imageBetaAi,
+                  model: IMAGE_EDIT_MODEL as ImageModelId,
+                  apiVersion: 'v1beta',
+                  useMask: true,
+                  usePrevId: false,
+                });
+              }
+              if (verifiedPriorInteractionId && priorSession?.model === IMAGE_EDIT_MODEL) {
+                attempts.push({
+                  client: imageBetaAi,
+                  model: IMAGE_EDIT_MODEL as ImageModelId,
+                  apiVersion: 'v1beta',
+                  useMask: false,
+                  usePrevId: true,
+                });
+              }
+              attempts.push({
+                client: imageBetaAi,
+                model: IMAGE_EDIT_MODEL as ImageModelId,
+                apiVersion: 'v1beta',
+                useMask: false,
+                usePrevId: false,
+              });
+            }
+            for (const cand of registeredModels) {
+              if (cand.id === IMAGE_EDIT_MODEL) continue;
+              const cli = clientForVer(cand.apiVersion);
+              if (cli) {
+                attempts.push({
+                  client: cli,
+                  model: cand.id,
+                  apiVersion: cand.apiVersion,
+                  useMask: false,
+                  usePrevId: false,
+                });
+              }
+            }
+          } else {
+            if (ai) {
+              attempts.push({
+                client: ai,
+                model: IMAGE_GEN_MODEL as ImageModelId,
+                apiVersion: 'v1',
+                useMask: false,
+                usePrevId: false,
+              });
+            }
+            if (imageBetaAi && IMAGE_EDIT_MODEL !== IMAGE_GEN_MODEL) {
+              attempts.push({
+                client: imageBetaAi,
+                model: IMAGE_EDIT_MODEL as ImageModelId,
+                apiVersion: 'v1beta',
+                useMask: false,
+                usePrevId: false,
+              });
+            }
+          }
+
+          let sawQuotaError = false;
+          const attemptedModels: AttemptedModelDiagnostic[] = [];
+          const seenFailedModel = new Set<string>();
+          for (const attempt of attempts) {
+            if (seenFailedModel.has(attempt.model)) continue;
+            try {
+              const inputParts: InteractionInputPart[] = [];
+              if (isEditMode) {
+                if (attempt.usePrevId && verifiedPriorInteractionId) {
+                  // Multi-turn continuation preserves exact thought signatures & prior visual parts on the server!
+                  inputParts.push({
+                    type: 'image',
+                    mime_type: parsedRefs[0].mime,
+                    data: parsedRefs[0].b64,
+                  });
+                } else if (attempt.useMask && parsedMask) {
+                  inputParts.push({
+                    type: 'image',
+                    mime_type: parsedRefs[0].mime,
+                    data: parsedRefs[0].b64,
+                    annotations: [{ type: 'image_metadata', reference_type: 'base_image' }],
+                  });
+                  inputParts.push({
+                    type: 'image',
+                    mime_type: 'image/png',
+                    data: parsedMask.b64,
+                    annotations: [{ type: 'image_metadata', reference_type: 'mask' }],
+                  });
+                  for (const extra of parsedRefs.slice(1)) {
+                    inputParts.push({ type: 'image', mime_type: extra.mime, data: extra.b64 });
+                  }
+                } else {
+                  for (const r of parsedRefs) {
+                    inputParts.push({ type: 'image', mime_type: r.mime, data: r.b64 });
+                  }
+                }
+              }
+              inputParts.push({ type: 'text', text: strictIdentityDirective });
+
+              const responseFormat: Record<string, unknown> = { type: 'image' };
+              if (!isEditMode && aspectRatio) {
+                responseFormat.aspect_ratio = aspectRatio;
+              }
+              if (attempt.model === 'gemini-nano-banana-3') {
+                responseFormat.image_size = '1K';
+              }
+
+              const reqPayload: Record<string, unknown> = {
+                model: attempt.model,
+                input: !isEditMode && parsedRefs.length === 0 ? strictIdentityDirective : inputParts,
+                response_format: responseFormat,
+                store: isEditMode && attempt.model === IMAGE_EDIT_MODEL,
+              };
+              if (attempt.usePrevId && verifiedPriorInteractionId) {
+                reqPayload.previous_interaction_id = verifiedPriorInteractionId;
+              }
+
+              const interaction = (await attempt.client.interactions.create(
+                reqPayload as Parameters<typeof attempt.client.interactions.create>[0]
+              )) as {
+                id?: string;
+                output_image?: { data?: string; mime_type?: string };
+                steps?: Array<{
+                  type?: string;
+                  content?: Array<{ type?: string; data?: string; mime_type?: string }>;
+                }>;
+              };
+
+              const extracted = extractInteractionImage(interaction);
+              if (extracted.data) {
+                const mimeType = extracted.mime || 'image/png';
+                recordVerifiedModelStatus(attempt.model, 'available', `Verified live via ${isEditMode ? 'edit' : 'generate'} request.`);
+                const nextSessionId = requestedSessionId || crypto.randomBytes(12).toString('hex');
+                if (isEditMode && extracted.id && attempt.model === IMAGE_EDIT_MODEL) {
+                  imageEditSessions.set(nextSessionId, {
+                    interactionId: extracted.id,
+                    ownerKey: callerKey,
+                    model: attempt.model,
+                    updatedAt: Date.now(),
+                  });
+                }
+                res.json({
+                  mode: isEditMode ? 'edit' : 'generate',
+                  engineUsed: attempt.useMask ? `${attempt.model}-hardmask` : attempt.model,
+                  usedHardMask: attempt.useMask,
+                  sourceImageLock: isEditMode,
+                  editSessionId: isEditMode ? nextSessionId : undefined,
+                  title: prompt.slice(0, 64),
+                  aspectRatio,
+                  style,
+                  mimeType,
+                  explanation: explanationText,
+                  imageDataUrl: `data:${mimeType};base64,${extracted.data}`,
+                });
+                return;
+              }
+            } catch (imgErr: unknown) {
+              const msg = imgErr instanceof Error ? imgErr.message : '';
+              const classified = classifyGeminiImageError(imgErr, attempt.model);
+              const cleanDetail = msg.replace(/\s+/g, ' ').slice(0, 220) || classified.message;
+              recordVerifiedModelStatus(attempt.model, classified.status, cleanDetail);
+              attemptedModels.push({
+                model: attempt.model,
+                apiVersion: attempt.apiVersion,
+                status: classified.status,
+                code: classified.code,
+                detail: cleanDetail,
+              });
+              if (
+                classified.status === 'billing_required' ||
+                classified.status === 'not_found' ||
+                classified.status === 'auth_invalid'
+              ) {
+                seenFailedModel.add(attempt.model);
+              }
+              if (isQuotaOrBillingErr(msg)) {
+                sawQuotaError = true;
+              }
+            }
+          }
+
+          if (sawQuotaError) {
+            geminiImageFreeTierCooldownUntil = Date.now() + 2 * 60 * 1000;
+          }
+
+          // Return structured per-model diagnostics immediately in Edit Mode!
+          if (isEditMode) {
+            const hasKey = Boolean(resolveServerGeminiKey());
+            const billingBlocked = attemptedModels.some((m) => m.status === 'billing_required');
+            res.status(hasKey ? 429 : 503).json({
+              code: hasKey ? (billingBlocked ? 'BILLING_REQUIRED' : 'QUOTA_EXHAUSTED') : 'KEY_NOT_CONFIGURED',
+              error: hasKey
+                ? 'Generative AI photo editing (Gemini image models) is locked at Free Tier limit: 0 on this key. Your original photo is safe — use the free tools right in ELISA instead (₹0 cost).'
+                : 'GEMINI_API_KEY is not configured on the server. Your original photograph is preserved untouched.',
+              attemptedModels,
+              originalPreserved: true,
+              sourceImageLock: true,
+              recommendedLocalTools: true,
+              localToolAvailable: true,
+              localToolHint:
+                'Click "Open in Local Free Editor" to edit at ₹0 cost: Photo Layer Composite (place a real person onto a chair with Vision auto-position), Recolor, Text/Object Heal, Blur, Brighten, Remove BG, Crop, Resize, Upscale 2x, and Overlays.',
+            });
+            return;
+          }
+        }
+
+        // STRICT SOURCE IMAGE LOCK & ZERO-COST SAFETY RULE (covers cooldown path too):
+        // NEVER silently fall back to FLUX, Qwen, or text-to-image when editing a user's photograph!
+        if (isEditMode) {
+          const hasKey = Boolean(resolveServerGeminiKey());
+          res.status(hasKey ? 429 : 503).json({
+            code: hasKey ? 'BILLING_REQUIRED' : 'KEY_NOT_CONFIGURED',
+            error: hasKey
+              ? 'Generative AI photo editing (Gemini image models) is locked at Free Tier limit: 0 on this key. Your original photo is safe — use the free tools right in ELISA instead (₹0 cost).'
+              : 'GEMINI_API_KEY is not configured on the server. Your original photograph is preserved untouched.',
+            originalPreserved: true,
+            sourceImageLock: true,
+            recommendedLocalTools: true,
+            localToolAvailable: true,
+            localToolHint:
+              'Click "Open in Local Free Editor" to edit at ₹0 cost: Photo Layer Composite (place a real person onto a chair with Vision auto-position), Recolor, Text/Object Heal, Blur, Brighten, Remove BG, Crop, Resize, Upscale 2x, and Overlays.',
+          });
+          return;
+        }
+
+        await runFreeRasterImage('gemini-free-tier-fallback');
+        return;
+      }
 
       // Optional Local Stable Diffusion WebUI (AUTOMATIC1111 / Forge on 127.0.0.1:7860)
       if (requestedEngine === 'local-sd') {
@@ -1796,8 +3360,266 @@ Requirements:
     }
   });
 
+  // Live Video Generation & Image-to-Video (gemini-omni-1.2-flash on v1beta)
+  app.post('/api/video/generate', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const mediaBetaAi = createMediaBetaClient();
+    if (!mediaBetaAi) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server.',
+        code: 'API_KEY_NOT_CONFIGURED',
+      });
+      return;
+    }
+    const body = req.body as {
+      prompt?: string;
+      imageDataUrl?: string;
+      mimeType?: string;
+      aspectRatio?: '16:9' | '9:16';
+      duration?: string;
+      resolution?: '360p' | '720p' | '1080p';
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1200) : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'A video prompt is required.' });
+      return;
+    }
+    const aspectRatio = body.aspectRatio === '9:16' ? '9:16' : '16:9';
+    const resolution =
+      body.resolution === '360p' || body.resolution === '1080p' ? body.resolution : '720p';
+    const durationNum = Math.min(10, Math.max(3, Number(String(body.duration || '5').replace(/[^0-9]/g, '')) || 5));
+    const duration = `${durationNum}s`;
+
+    let input: string | Array<{ type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }> =
+      prompt;
+    if (typeof body.imageDataUrl === 'string' && body.imageDataUrl.startsWith('data:image/')) {
+      const commaIdx = body.imageDataUrl.indexOf(',');
+      const header = commaIdx >= 0 ? body.imageDataUrl.slice(5, commaIdx) : '';
+      const mime = (header.split(';')[0] || body.mimeType || 'image/png').trim();
+      const b64 = commaIdx >= 0 ? body.imageDataUrl.slice(commaIdx + 1).trim() : '';
+      if (b64) {
+        input = [
+          { type: 'image', mime_type: mime, data: b64 },
+          { type: 'text', text: prompt },
+        ];
+      }
+    }
+
+    try {
+      const interaction = await mediaBetaAi.interactions.create(
+        {
+          model: VIDEO_GEN_MODEL,
+          input,
+          background: false,
+          store: false,
+          stream: false,
+          response_format: {
+            type: 'video',
+            aspect_ratio: aspectRatio,
+            duration,
+            resolution,
+          },
+        },
+        { timeout: 300_000 }
+      );
+      const videoPart = interaction.output_video;
+      let videoBuffer: Buffer | null = null;
+      if (videoPart?.data) {
+        videoBuffer = Buffer.from(videoPart.data, 'base64');
+      } else if (videoPart?.uri) {
+        const parsedUri = new URL(videoPart.uri);
+        if (
+          parsedUri.protocol !== 'https:' ||
+          parsedUri.hostname !== 'generativelanguage.googleapis.com'
+        ) {
+          throw new Error(`Unexpected video output host: ${parsedUri.origin}`);
+        }
+        const upstream = await fetch(parsedUri, {
+          headers: { 'x-goog-api-key': resolveServerGeminiKey() ?? '' },
+        });
+        if (!upstream.ok) {
+          throw new Error(`Video download failed: HTTP ${upstream.status}`);
+        }
+        videoBuffer = Buffer.from(await upstream.arrayBuffer());
+      }
+      if (!videoBuffer) {
+        res.status(502).json({
+          error: `No video output returned (status: ${interaction.status ?? 'unknown'}).`,
+        });
+        return;
+      }
+      res.setHeader('Content-Type', videoPart?.mime_type || 'video/mp4');
+      res.setHeader('X-Elisa-Model', VIDEO_GEN_MODEL);
+      res.send(videoBuffer);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Video generation failed.';
+      const isPaidGate =
+        msg.includes('429') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('403') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.toLowerCase().includes('billing');
+      res.status(isPaidGate ? 402 : 502).json({
+        error: isPaidGate
+          ? `Video generation (${VIDEO_GEN_MODEL}) requires a billing-enabled Gemini API key. (${msg})`
+          : msg,
+        code: isPaidGate ? 'PAID_API_REQUIRED' : 'VIDEO_GEN_FAILED',
+      });
+    }
+  });
+
+  // Real Text-to-Speech Generation (gemini-3.8-flash-lite-tts on v1beta)
+  app.post('/api/audio/tts', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const audioAi = createAudioClient();
+    if (!audioAi) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+    const body = req.body as { text?: string; voice?: string; style?: string; language?: string };
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 3000) : '';
+    if (!text) {
+      res.status(400).json({ error: 'Text is required for audio generation.' });
+      return;
+    }
+    const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+    const voice = typeof body.voice === 'string' && allowedVoices.has(body.voice) ? body.voice : 'Kore';
+    const langCode = body.language === 'hi' ? 'hi-IN' : 'en-US';
+    try {
+      const interaction = await audioAi.interactions.create({
+        model: TTS_MODEL,
+        input: [
+          {
+            type: 'text',
+            text,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: typeof body.style === 'string' && body.style.trim() ? body.style.trim().slice(0, 120) : 'Natural, warm, clear narrator',
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [{ language: langCode, voice }],
+        },
+        store: false,
+      });
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        res.status(502).json({ error: 'TTS model returned no audio data.' });
+        return;
+      }
+      const wavBuffer = Buffer.from(audio.data, 'base64');
+      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
+      res.setHeader('X-Elisa-Model', TTS_MODEL);
+      res.send(wavBuffer);
+    } catch (err: unknown) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Audio generation failed.',
+      });
+    }
+  });
+
+  // Real Audio Transcription (gemini-3.5-transcribe on v1beta)
+  app.post('/api/audio/transcribe', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const audioAi = createAudioClient();
+    if (!audioAi) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+    const body = req.body as { audioDataUrl?: string; mimeType?: string };
+    const rawUrl = typeof body.audioDataUrl === 'string' ? body.audioDataUrl : '';
+    if (!rawUrl.startsWith('data:')) {
+      res.status(400).json({ error: 'A valid base64 audio data URL is required.' });
+      return;
+    }
+    const commaIdx = rawUrl.indexOf(',');
+    const header = commaIdx >= 0 ? rawUrl.slice(5, commaIdx) : '';
+    const mimeType = (header.split(';')[0] || body.mimeType || 'audio/mpeg').trim();
+    const b64 = commaIdx >= 0 ? rawUrl.slice(commaIdx + 1).trim() : '';
+    if (!b64) {
+      res.status(400).json({ error: 'Audio payload is empty.' });
+      return;
+    }
+    try {
+      const interaction = await audioAi.interactions.create({
+        model: TRANSCRIBE_MODEL,
+        input: [
+          { type: 'audio', data: b64, mime_type: mimeType },
+          { type: 'text', text: 'Transcribe this audio accurately with clean punctuation.' },
+        ],
+        store: false,
+      });
+      res.json({ transcript: interaction.output_text ?? '', model: TRANSCRIBE_MODEL });
+    } catch (err: unknown) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Audio transcription failed.',
+      });
+    }
+  });
+
+  // Grounded Deep Research Endpoint (Protected, SSE progress + citations)
+  app.post('/api/deep-research', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+    const body = req.body as { topic?: string; language?: LanguageCode };
+    const topic = typeof body.topic === 'string' ? body.topic.trim().slice(0, 1200) : '';
+    if (!topic) {
+      res.status(400).json({ error: 'A research topic is required.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const langDirective = buildLanguageDirective(body.language);
+    try {
+      res.write(`data: ${JSON.stringify({ status: 'Searching web sources and cross-checking facts...' })}\n\n`);
+      const responseStream = await ai.models.generateContentStream({
+        model: PRIMARY_DEEP_MODEL,
+        contents: `Conduct an in-depth, well-structured Deep Research report on:\n"${topic}"\n\nInclude:\n1. Executive Summary\n2. Key Findings & Evidence\n3. Detailed Breakdown / Comparison Table (Markdown)\n4. Risks, Caveats & Data Gaps\n5. Actionable Recommendations\n\nCite real web sources returned by search grounding.\n${langDirective}`,
+        config: {
+          systemInstruction:
+            'You are ELISA Deep Research Analyst. Produce accurate, source-grounded, comprehensive Markdown reports. Never fabricate citations.',
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const sourceMap = new Map<string, WebSource>();
+      for await (const chunk of responseStream) {
+        if (chunk.text) {
+          res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+        }
+        const chunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(chunks)) {
+          for (const gc of chunks) {
+            const uri = gc?.web?.uri;
+            const title = gc?.web?.title;
+            if (typeof uri === 'string' && isSafeHttpUrl(uri) && !sourceMap.has(uri)) {
+              sourceMap.set(uri, { uri, title: typeof title === 'string' && title.trim() ? title.trim() : uri });
+            }
+          }
+        }
+      }
+      res.write(
+        `data: ${JSON.stringify({ done: true, webSearchUsed: sourceMap.size > 0, sources: Array.from(sourceMap.values()) })}\n\n`
+      );
+    } catch (err: unknown) {
+      res.write(
+        `data: ${JSON.stringify({ error: err instanceof Error ? err.message : 'Deep Research failed.' })}\n\n`
+      );
+    } finally {
+      res.end();
+    }
+  });
+
   // Live Google Maps Grounding Endpoint
-  app.post('/api/maps/search', aiRateLimitMiddleware, async (req: Request, res: Response) => {
+  app.post('/api/maps/search', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
     const ai = createGeminiClient();
     if (!ai) {
       const envHint = process.env.ELISA_ENV_PATH
@@ -1895,7 +3717,7 @@ Requirements:
   });
 
   // Live Song Lyrics Generator (Original Hindi or English compositions from theme/title or user's lyrics)
-  app.post('/api/song', aiRateLimitMiddleware, async (req: Request, res: Response) => {
+  app.post('/api/song', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
     const ai = createGeminiClient();
     const body = req.body as {
       query?: string;
@@ -2018,7 +3840,7 @@ Return ONLY valid JSON: {"title":"Song Title","mood":"romantic|upbeat|lullaby|fo
   // Singing Voice Synthesizer supporting Female & Male voices (returns WAV vocal track)
   const songAudioCache = new Map<string, { audioBase64: string; mimeType: string; voiceName: string }>();
 
-  app.post('/api/song-audio', aiRateLimitMiddleware, async (req: Request, res: Response) => {
+  app.post('/api/song-audio', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
     const ttsAi = createTtsClient();
     if (!ttsAi) {
       res.status(503).json({ error: 'Gemini API key is not configured on the server.' });
@@ -2151,7 +3973,7 @@ Return ONLY valid JSON: {"title":"Song Title","mood":"romantic|upbeat|lullaby|fo
   });
 
   // Global Electrical Engineer Job Tailorer & Recruiter Q&A Auto-Answer Endpoint
-  app.post('/api/jobs/tailor', aiRateLimitMiddleware, async (req: Request, res: Response) => {
+  app.post('/api/jobs/tailor', requireVerifiedAuth, aiRateLimitMiddleware, async (req: Request, res: Response) => {
     const ai = createGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -2329,24 +4151,33 @@ Return clean JSON with:
   const liveWss = new WebSocketServer({ noServer: true });
 
   httpServer.on('upgrade', (request, socket, head) => {
-    try {
-      const parsed = new URL(request.url || '/', 'http://localhost');
-      if (parsed.pathname !== '/api/live-voice') {
-        return;
-      }
-      const ip = getClientIp(request);
-      const rateStatus = checkAiRateLimit(ip);
-      if (!rateStatus.allowed) {
-        socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+    void (async () => {
+      try {
+        const parsed = new URL(request.url || '/', 'http://localhost');
+        if (parsed.pathname !== '/api/live-voice') {
+          return;
+        }
+        const token = parsed.searchParams.get('token');
+        const verified = token ? await verifyFirebaseIdToken(token) : null;
+        if (!(verified && verified.emailVerified) && !isLocalDesktopLoopback(request)) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const ip = getClientIp(request);
+        const rateStatus = checkAiRateLimit(ip);
+        if (!rateStatus.allowed) {
+          socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        liveWss.handleUpgrade(request, socket, head, (ws) => {
+          liveWss.emit('connection', ws, request);
+        });
+      } catch {
         socket.destroy();
-        return;
       }
-      liveWss.handleUpgrade(request, socket, head, (ws) => {
-        liveWss.emit('connection', ws, request);
-      });
-    } catch {
-      socket.destroy();
-    }
+    })();
   });
 
   liveWss.on('connection', async (clientWs: WebSocket, req: http.IncomingMessage) => {

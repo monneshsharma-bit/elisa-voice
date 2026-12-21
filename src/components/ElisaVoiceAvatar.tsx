@@ -41,6 +41,7 @@ import { AvatarSettingsPanel } from './AvatarSettingsPanel';
 import { apiUrl, extractUserName, isPersonalizedUserName } from '../lib/nameExtractor';
 import { Elisa3DAvatarCanvas } from './Elisa3DAvatarCanvas';
 import { GeminiLiveController, connectGeminiLiveVoice } from '../lib/geminiLiveClient';
+import { getAuthHeaders } from '../lib/firebase';
 
 interface RealWomanPortraitProps {
   portrait: WomanPortraitProfile;
@@ -466,9 +467,10 @@ export const ElisaVoiceAvatar: React.FC<ElisaVoiceAvatarProps> = ({
       }
 
       try {
+        const authHeaders = await getAuthHeaders();
         const res = await fetch(apiUrl('/api/song-audio'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             title: song.title,
             mood: song.mood ?? 'romantic',
@@ -621,9 +623,10 @@ export const ElisaVoiceAvatar: React.FC<ElisaVoiceAvatarProps> = ({
       const sessionId = singSessionRef.current;
 
       try {
+        const authHeaders = await getAuthHeaders();
         const res = await fetch(apiUrl('/api/song'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             query: cleanQuery,
             userName: hasName ? userName : undefined,

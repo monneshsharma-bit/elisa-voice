@@ -14,6 +14,7 @@ import {
 import { SongMood, getMoodMelody, setElisaVocalAmplitude } from '../lib/elisaSinging';
 import { apiUrl } from '../lib/nameExtractor';
 import { buildMasterSongWavMix } from '../lib/wavSongBuilder';
+import { getAuthHeaders } from '../lib/firebase';
 
 interface SongStudioModalProps {
   isOpen: boolean;
@@ -127,9 +128,10 @@ export const SongStudioModal: React.FC<SongStudioModalProps> = ({
     setProgressPct(22);
 
     try {
+      const authHeaders = await getAuthHeaders();
       const lyricsRes = await fetch(apiUrl('/api/song'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           query: cleanQuery || 'Original Melody',
           customLyrics: cleanLyrics || undefined,
@@ -160,7 +162,7 @@ export const SongStudioModal: React.FC<SongStudioModalProps> = ({
 
       const vocalRes = await fetch(apiUrl('/api/song-audio'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           title: songTitle,
           mood: songMood,

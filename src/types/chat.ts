@@ -24,6 +24,41 @@ export interface WebSource {
   uri: string;
 }
 
+export type ToolActionId =
+  | 'create-image'
+  | 'edit-image'
+  | 'create-video'
+  | 'deep-research'
+  | 'upload-files'
+  | 'analyze-image'
+  | 'generate-code'
+  | 'create-documents'
+  | 'generate-audio'
+  | 'data-analysis';
+
+export interface GeneratedMediaItem {
+  id: string;
+  kind: 'image' | 'video' | 'audio';
+  title: string;
+  mimeType: string;
+  dataUrl: string;
+  model?: string;
+}
+
+export interface GeneratedDocItem {
+  id: string;
+  format: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'csv' | 'txt' | 'html' | 'zip';
+  filename: string;
+  title: string;
+  content: string;
+}
+
+export interface GeneratedProjectFile {
+  path: string;
+  language: string;
+  content: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -37,6 +72,10 @@ export interface ChatMessage {
   durationMs?: number;
   webSearchUsed?: boolean;
   sources?: WebSource[];
+  media?: GeneratedMediaItem[];
+  documents?: GeneratedDocItem[];
+  projectFiles?: GeneratedProjectFile[];
+  toolUsed?: ToolActionId;
 }
 
 export interface Conversation {
